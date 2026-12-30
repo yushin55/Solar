@@ -117,9 +117,9 @@ def _apply_quotes(equipment, costs, inverter):
     if inverter.get("model_id") and inverter_quote:
         inverter["units"][0]["unit_cost"] = inverter_quote
         inverter["cost"] = inverter_quote * inverter["unit_count"]
-    inverter["price_source"] = (
-        "사용자 견적" if inverter.get("model_id") and inverter_quote else
-        "카탈로그 · 표 3-12 kW당 단가 환산 (견적 가정)" if inverter.get("model_id") else "가이드라인 표 3-12")
+    model = catalog.INVERTERS.get(inverter.get("model_id"))
+    inverter["price_source"] = ("사용자 견적" if model and inverter_quote else
+                                model["price_basis"] if model else "가이드라인 표 3-12")
 
 
 def _costs(equipment, costs, dc_kw, inverter, distance, floating):
@@ -154,6 +154,10 @@ def _costs(equipment, costs, dc_kw, inverter, distance, floating):
 
 def design_strings(plan, equipment):
     """표 3-13 strings for the plan: a target capacity rounds up to whole series units, an area rounds down."""
+    inverter = catalog.INVERTERS.get(equipment.get("inverter_model"), {})
+    market = "solarmarket" in (equipment.get("catalog_provider"), inverter.get("catalog_provider"))
+    if market:
+        return guideline.string_design(plan["requested_modules"], equipment, round_up=plan["mode"] == "capacity")
     strings = guideline.string_design(plan["requested_modules"], equipment)
     if plan["mode"] == "capacity" and strings["modules_used"] < plan["requested_modules"]:
         series = strings["series"]
@@ -188,10 +192,14 @@ def run_analysis(snapshot):
     equipment, pitch, site_warnings = siting.resolve(candidate, design["equipment"], factors)
     warnings += site_warnings
     module_spec = catalog.MODULES.get(equipment.get("module_preset"))
+    inverter_spec = catalog.INVERTERS.get(equipment.get("inverter_model"))
     if module_spec:
         if module_spec.get("missing_electrical"):
             warnings.append(equipment["electrical_source"])
         warnings += module_spec.get("warnings", [])
+        estimated = module_spec.get("estimated_temperature_coefficients")
+        if estimated:
+            warnings.append(f"{module_spec['series']} 온도계수 {', '.join(estimated)}는 쏠라마켓 추정값입니다.")
         if floating and module_spec.get("floating") == "unsuitable":
             warnings.append(f"{module_spec['series']}는 수상용이 아닌 일반(지상·지붕)용 모듈입니다. {module_spec.get('floating_note', '')}".strip())
         elif floating and module_spec.get("floating") == "unconfirmed":
@@ -206,12 +214,15 @@ def run_analysis(snapshot):
     equipment["module_count"] = strings["modules_used"]
     dc_kw = equipment["module_count"] * equipment["module_power_w"] / 1000
     inverter = guideline.inverter_design(dc_kw, equipment.get("inverter_configuration", "auto"),
-                                         equipment.get("inverter_model"), strings["parallel"])
+                                         equipment.get("inverter_model"), strings["parallel"], equipment)
     equipment["ac_capacity_kw"] = inverter["ac_capacity_kw"]
     if inverter["ac_capacity_kw"] and dc_kw / inverter["ac_capacity_kw"] < .5:
-        warnings.append(f"인버터 용량(AC {inverter['ac_capacity_kw']:,.0f} kW)이 모듈 용량(DC {dc_kw:,.1f} kW)보다 매우 큽니다. "
-                        "가이드라인 표 3-12의 최소 단위(100 kW) 때문이며, 소규모 설비는 실제 견적의 인버터 단가로 "
-                        "공사비를 바꿔 넣어야 사업성이 왜곡되지 않습니다.")
+        detail = ("카탈로그와 현장 조건에 맞는 인버터 구성 및 견적을 확인하세요." if inverter_spec else
+                  "가이드라인 표 3-12의 최소 단위는 100 kW입니다. 소규모 설비는 실제 견적의 인버터 단가를 적용하세요.")
+        warnings.append(f"인버터 용량(AC {inverter['ac_capacity_kw']:,.0f} kW)이 모듈 용량(DC {dc_kw:,.1f} kW)보다 매우 큽니다. {detail}")
+    for spec in (module_spec, inverter_spec):
+        if spec and spec.get("availability") not in (None, "판매 중"):
+            warnings.append(f"{spec.get('series') or spec.get('model')} · {spec['availability']}. 조달 가능 여부와 납기를 확인하세요.")
     _apply_quotes(equipment, costs, inverter)
     purpose = equipment.get("purpose", "sale")
     grid = guideline.grid_connection(dc_kw, purpose)
@@ -257,6 +268,10 @@ def run_analysis(snapshot):
     use_v8 = basis == "v8"
     use_team = basis == "team"
     use_calibrated = basis == "calibrated"
+    market_specs = any(spec and spec.get("catalog_provider") == "solarmarket" for spec in (module_spec, inverter_spec))
+    if market_specs and basis != "physics":
+        warnings.append("선택한 발전량 보정식은 모듈 온도계수와 인버터 효율을 직접 사용하지 않습니다. "
+                        "장비별 발전량 차이는 물리 모델 기준으로 비교할 수 있습니다.")
     banded = team if use_team else calibrated if use_calibrated else None
     v8_month = {row["month"]: row for row in v8["monthly"]} if v8 else {}
     monthly = []
@@ -342,7 +357,10 @@ def run_analysis(snapshot):
                 "module": {key: equipment[key] for key in ("module_model", "module_power_w", "module_width_m",
                                                             "module_height_m", "module_price")},
                 "module_preset": equipment.get("module_preset"),
-                "inverter_catalog": catalog.INVERTERS.get(equipment.get("inverter_model")),
+                "inverter_catalog": inverter_spec,
+                "module_catalog": module_spec if module_spec and module_spec.get("catalog_updated") else None,
+                "bnpi_capacity_kw": (equipment["module_count"] * module_spec["bnpi_power_w"] / 1000
+                                     if module_spec and module_spec.get("bnpi_power_w") else None),
                 "inverter_efficiency": equipment.get("inverter_efficiency", .96),
                 "electrical_assumptions": {key: equipment[key] for key in (module_spec or {}).get("missing_electrical", [])},
                 "electrical_source": equipment.get("electrical_source"),
@@ -388,9 +406,14 @@ def run_analysis(snapshot):
     elif module_spec and module_spec.get("vmp_temp_coeff_estimated"):
         assumptions.append(f"{module_spec['series']} Vmp 온도계수 {module_spec['vmp_temp_coeff_pct']} %/°C는 원문에 없어 "
                            "'Pmax 계수 − Isc 계수'로 추정한 값입니다(스트링 최소 직렬 수 계산).")
-    inverter_spec = catalog.INVERTERS.get(equipment.get("inverter_model"))
     if inverter_spec:
-        assumptions.append(f"{inverter_spec['model']} 유로효율 미확인: 계산용 효율 {equipment['inverter_efficiency'] * 100:g}%는 사용자 입력 가정입니다. 인증서 97.61%와 구분합니다.")
+        efficiency = equipment["inverter_efficiency"] * 100
+        source = ("카탈로그 유로효율" if inverter_spec.get("euro_efficiency_pct") is not None
+                  else "사용자 입력 효율 가정 (유로효율 미확인)")
+        assumptions.append(f"{inverter_spec['model']} 물리 모델 효율 {efficiency:g}% · {source}.")
+    if market_specs:
+        assumptions.append("양면 모듈의 BNPI 용량은 쏠라마켓이 제시한 시험 조건 또는 환산 조건의 비교값입니다. "
+                           "발전량·수익·공사비는 전면 STC 정격 용량과 현장 기상을 기준으로 계산합니다.")
     if shading:
         assumptions.append(f"주변 장애물 음영 손실 {shading:g}%를 월별 발전량에 일괄 반영했습니다(사용자 입력 가정).")
     if use_calibrated:
