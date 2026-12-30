@@ -46,3 +46,59 @@ def test_offline_chat_covers_files_and_current_screen(monkeypatch):
             result = api.post("/api/support/chat", json={"screen": "report", "question": question}).json()
             assert result["source"] == "guide" and snippet in result["answer"]
         assert api.post("/api/support/chat", json={"screen": "report", "question": "  "}).status_code == 422
+
+
+def test_chat_distinguishes_analysis_requests_from_help(monkeypatch):
+    monkeypatch.setattr(support_chat, "chat_settings", lambda: ("", ""))
+    with client() as api:
+        for question, use_current in [("사업성 예측까지 해줘", True),
+                                      ("예산군 예당저수지에서 발전량과 사업성을 분석해줘", False)]:
+            reply = api.post("/api/support/chat", json={"screen": "step1", "question": question}).json()
+            assert reply["analysis"] == {"use_current": use_current}
+        help_reply = api.post("/api/support/chat", json={"screen": "step6", "question": "사업성은 어떻게 계산해?"}).json()
+        assert "analysis" not in help_reply
+
+
+PLACE = {"id": "kakao-1", "label": "한신아파트 · 경기 안양시 만안구 박달로", "latitude": 37.39, "longitude": 126.91,
+         "bbox": [126.906, 37.387, 126.914, 37.393], "source": "kakao", "kind": "place"}
+
+
+def test_model_place_request_searches_the_map(monkeypatch):
+    monkeypatch.setattr(support_chat, "chat_settings", lambda: ("test-key", "test-model"))
+    monkeypatch.setattr(support_chat, "has_capacity", lambda: True)
+    searched = []
+
+    def search(query, view=None):
+        searched.append(query)
+        return {"results": [PLACE], "provider": "kakao", "warning": None, "attribution": ""}
+
+    def respond(request):
+        payload = json.loads(request.content)
+        assert payload["tools"][0]["functionDeclarations"][0]["name"] == "find_place"
+        return httpx.Response(200, json={"candidates": [{"finishReason": "STOP", "content": {"parts": [
+            {"functionCall": {"name": "find_place", "args": {"query": " 박달2동  한신아파트 "}}}]}}]})
+
+    monkeypatch.setattr(support_chat, "search_places", search)
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(respond), **kw))
+    reply = client().post("/api/support/chat", json={"screen": "step1", "question": "너가 직접 지도에서 찾아줘"}).json()
+    assert searched == ["박달2동 한신아파트"]
+    assert reply["source"] == "gemini" and reply["place"]["results"] == [PLACE]
+    assert "한신아파트" in reply["answer"] and "다음 · 설계 조건 입력" in reply["answer"]
+
+
+def test_offline_place_request_reports_missing_search(monkeypatch):
+    monkeypatch.setattr(support_chat, "chat_settings", lambda: ("", ""))
+    monkeypatch.delenv("GEOCODING_PROVIDER", raising=False)
+    reply = client().post("/api/support/chat", json={
+        "screen": "step1", "question": "나 그럼 박달2동 한신아파트에 설치했을때로 가정해서 진행해줘"}).json()
+    assert reply["place"]["query"] == "박달2동 한신아파트" and reply["place"]["results"] == []
+    assert "찾지 못했습니다" in reply["answer"] and "카카오 API 키" in reply["answer"]
+    guide = client().post("/api/support/chat", json={"screen": "step1", "question": "이 화면에서 무엇을 하면 되나요?"}).json()
+    assert "place" not in guide
+
+
+def test_place_query_extraction():
+    assert support_chat.place_query("안양시 만안구 박달동 한신아파트로 해줘") == "안양시 만안구 박달동 한신아파트"
+    assert support_chat.place_query("예당저수지 찾아줘") == "예당저수지"
+    assert support_chat.place_query("공사비 단가 입력은 어디서 하나요") is None
