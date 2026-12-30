@@ -66,7 +66,7 @@ type Props = {
   onAnalyzeAll?: () => void;
   selection: MapSelection;
   onPick: (selection: MapSelection) => void;
-  onContinueSite?: (site: WaterBody, siteType: SiteType, preferredDesignId?: string) => Promise<void>;
+  onContinueSite?: (site: WaterBody, siteType: SiteType, preferredDesignId?: string) => Promise<unknown>;
   onContinuePoint?: (point: { latitude: number; longitude: number }, name: string, siteType: SiteType) => Promise<void>;
   preparingSite?: boolean;
   onPoint?: (position: { latitude: number; longitude: number }) => void;
@@ -74,6 +74,13 @@ type Props = {
   regulationContainer?: HTMLElement | null;
   onPickPlant?: (plant: Plant) => Promise<void>;
   climateMode?: ClimateMode;
+  /** A location requested from outside the map (the support chat). */
+  goTo?: { location: SearchLocation; key: number } | null;
+  onGoToDone?: () => void;
+  /** Reports the visible rectangle (west, south, east, north) after each move. */
+  onViewChange?: (view: [number, number, number, number]) => void;
+  /** Reports the site picked on the map but not saved yet, so the support chat can save it. */
+  onPendingSite?: (pending: { site: WaterBody; siteType: SiteType; designId?: string } | null) => void;
 };
 // Matches the server's per-request limits (waterbodies.py · sitefinder.py).
 // `selected` is the fill of a picked boundary; it contrasts with that layer's own `fill`.
@@ -116,6 +123,10 @@ function inRing(x: number, y: number, ring: number[][]) {
   return inside;
 }
 const KOREA: [number, number, number, number] = [125.3, 33, 130.9, 38.7];
+const viewOf = (m: L.Map): [number, number, number, number] => {
+  const b = m.getBounds();
+  return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
+};
 const toBounds = (
   b: [number, number, number, number],
 ): L.LatLngBoundsExpression => [
@@ -195,13 +206,17 @@ export default function MapView({
   regulationContainer,
   onPickPlant,
   climateMode,
+  goTo,
+  onGoToDone,
+  onViewChange,
+  onPendingSite,
 }: Props) {
   const host = useRef<HTMLDivElement>(null),
     infoPanel = useRef<HTMLElement>(null),
     map = useRef<L.Map | null>(null),
     tiles = useRef<Record<Exclude<Basemap, "none">, L.TileLayer> | null>(null),
-    latest = useRef({ candidate, onUpdate, onSelectCandidate, onPoint, preparingSite });
-  latest.current = { candidate, onUpdate, onSelectCandidate, onPoint, preparingSite };
+    latest = useRef({ candidate, onUpdate, onSelectCandidate, onPoint, preparingSite, onViewChange });
+  latest.current = { candidate, onUpdate, onSelectCandidate, onPoint, preparingSite, onViewChange };
   const [mode, setMode] = useState<Mode>("view"),
     [draft, setDraft] = useState<number[][]>([]),
     [ready, setReady] = useState(false),
@@ -426,6 +441,7 @@ export default function MapView({
       instance.on("moveend", () => {
         const p = instance!.getCenter();
         setCenter({ latitude: p.lat, longitude: p.lng });
+        latest.current.onViewChange?.(viewOf(instance!));
       });
       L.control
         .scale({ imperial: false, position: "bottomleft" })
@@ -1023,6 +1039,18 @@ export default function MapView({
       duration: 0.8,
     });
   }
+  const goToLatest = useRef({ navigate, identifyFeature, onGoToDone });
+  goToLatest.current = { navigate, identifyFeature, onGoToDone };
+  useEffect(() => {
+    if (!goTo || !map.current || !ready || preparingSite) return;
+    const { location } = goTo;
+    const current = goToLatest.current;
+    current.navigate(location);
+    // A place result is a single point: pick what is there, as a click would.
+    if (location.kind === "place")
+      void current.identifyFeature({ latitude: location.latitude, longitude: location.longitude });
+    current.onGoToDone?.();
+  }, [goTo?.key, ready, preparingSite]);
   useEffect(() => {
     if (!target || !map.current || !ready) return;
     const marker = L.circleMarker([target.latitude, target.longitude], {
@@ -1156,7 +1184,7 @@ export default function MapView({
     tab: !picked && !regionPoint && candidate && activeSiteTab === "overview" ? "potential" : activeSiteTab,
     onTab: setSiteTab, loading: selectionLoading, error: selectionError, run: activeFacility ? null : selectedRun,
     stale: selectionStale, pending: siteRuns.some((run) => run.status === "pending" || run.status === "running"), preparing: preparingSite,
-    onContinue: onContinueSite ? (body) => onContinueSite(body, pickedType, selectedDesign?.id) : undefined,
+    onContinue: onContinueSite ? async (body) => { await onContinueSite(body, pickedType, selectedDesign?.id); } : undefined,
     onContinuePoint: onContinuePoint && regionPoint && !activeFacility && (map.current?.getZoom() ?? 0) >= 15
       ? (name) => onContinuePoint({ latitude: regionPoint.latitude, longitude: regionPoint.longitude }, name, pickedType) : undefined,
     onClose: () => { selectionAbort.current?.abort(); setSelectionError(""); setPicked(null); setSiteTab("overview"); setShowSavedDetails(false); },
@@ -1164,6 +1192,13 @@ export default function MapView({
     onOpenGyeonggi: () => navigate({ id: "suwon-city-hall", label: "수원시청", latitude: 37.2635, longitude: 127.0288,
       bbox: [127.025, 37.26, 127.032, 37.267], source: "local", kind: "place" }),
   };
+  const pendingReport = useRef(onPendingSite);
+  pendingReport.current = onPendingSite;
+  useEffect(() => {
+    pendingReport.current?.(picked ? { site: (({ findKind: _kind, ...body }) => body)(picked), siteType: pickedType,
+      designId: selectedDesign?.id } : null);
+  }, [picked, pickedType, selectedDesign?.id]);
+  useEffect(() => () => pendingReport.current?.(null), []);
   useEffect(() => { if (infoPanel.current) infoPanel.current.scrollTop = 0; }, [picked?.id, regionPoint?.latitude, regionPoint?.longitude, activeSiteTab]);
   useEffect(() => {
     if (selectionLoading || (!picked && !regionPoint) || !window.matchMedia?.("(max-width: 800px)").matches) return;
@@ -1174,7 +1209,7 @@ export default function MapView({
       style={climateMode ? { ["--summary-width" as string]: `${panelWidth}px` } : undefined}>
       {regulationContainer ? createPortal(regulationPanel, regulationContainer) : regulationContainer === undefined ? regulationPanel : null}
       <div className="map-toolbar">
-        <MapSearch onSelect={navigate} />
+        <MapSearch onSelect={navigate} view={() => (map.current ? viewOf(map.current) : null)} />
         <div className="map-toolbar-actions">
           <button
             className="btn"
