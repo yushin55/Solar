@@ -329,6 +329,7 @@ beforeEach(() => {
     description: "",
     demo: true,
   };
+  let chatRunInProgress = false;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: string, init?: RequestInit) => {
@@ -370,6 +371,12 @@ beforeEach(() => {
         const d = { ...body, id: `d${designs.length + 1}`, project_id: "p1" };
         designs.push(d);
         value = d;
+      } else if (method === "POST" && path === "/support/chat") {
+        value = { source: "guide", answer: "어느 부지를 분석할까요?", analysis: { use_current: true } };
+      } else if (method === "POST" && path === "/projects/p1/support/document") {
+        chatRunInProgress = true;
+        value = { kind: "selected", candidate: candidates.find(c => c.id === body.candidate_id),
+          design: designs.find(d => d.id === body.design_id) };
       }
       else if (path.endsWith("/duplicate")) {
         const source = designs.find((d) => path.includes(d.id))!;
@@ -409,8 +416,11 @@ beforeEach(() => {
         };
         runs.push(r);
         value = r;
-      } else if (path.startsWith("/runs/"))
-        value = runs.find((r) => path.endsWith(r.id));
+      } else if (path.startsWith("/runs/")) {
+        const run = runs.find((r) => path.endsWith(r.id));
+        value = chatRunInProgress ? { ...run, status: "running", result: null } : run;
+        chatRunInProgress = false;
+      }
       else throw new Error("Unhandled fixture request " + method + " " + path);
       return new Response(JSON.stringify(value), {
         status: 200,
@@ -422,6 +432,22 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+it("runs the selected site's feasibility from chat and shows the completed result in the conversation", async () => {
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "지도 선택 floating" }, { timeout: 5000 }));
+  fireEvent.click(screen.getByRole("button", { name: "다음 · 설계 조건 입력" }));
+  await screen.findByRole("heading", { name: "2단계 · 설계 조건 입력" }, {}, { timeout: 5000 });
+  fireEvent.click(screen.getByRole("button", { name: "챗봇", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "선택한 부지의 사업성을 분석해줘" }));
+  const log = within(screen.getByRole("log", { name: "대화 내용" }));
+  await log.findByText("발전량과 사업성을 계산하고 있습니다.", {}, { timeout: 5000 });
+  expect(log.queryByText(/비용 대비 편익\(B\/C\)/)).toBeNull();
+  const answer = await log.findByText(/비용 대비 편익\(B\/C\) 1\.3/, {}, { timeout: 8000 });
+  expect(answer.textContent).toContain("손익분기 판매단가 115.4원/kWh");
+  expect(runs).toHaveLength(1);
+  expect(runs[0].snapshot.candidate.name).toContain("지도 floating 부지");
+  await screen.findByRole("heading", { name: "6단계 · 사업성 분석 결과" });
 });
 describe("mapped site review", () => {
   it("preserves the saved candidate on click and uses the mapped boundary when continuing", async () => {
@@ -553,7 +579,7 @@ it("walks the six-step wizard and warns when the draft changes", async () => {
   expect(cards[0].textContent).toContain("660.0");
   expect(cards[3].textContent).toContain("115.4");
   await goStep(user, /설계 조건/);
-  await user.click(screen.getByRole("tab", { name: "② 설비·용량" }));
+  await user.click(screen.getByRole("tab", { name: "설비·용량" }));
   fireEvent.change(screen.getByRole("spinbutton", { name: "모듈 수량" }), {
     target: { value: "1000" },
   });
@@ -577,7 +603,7 @@ it("duplicates, re-analyses, registers results for comparison and opens a printa
         .value,
     ).toBe("복제안"),
   );
-  await user.click(screen.getByRole("tab", { name: "② 설비·용량" }));
+  await user.click(screen.getByRole("tab", { name: "설비·용량" }));
   const count = screen.getByRole("spinbutton", { name: "모듈 수량" });
   await user.clear(count);
   await user.type(count, "500");
