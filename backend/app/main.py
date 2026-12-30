@@ -24,8 +24,9 @@ from pydantic import ValidationError
 
 from . import (calibration, energy_cache, generation, kma, kwater, landuse, lawapi, mapfeatures, memory, rda,
                regulations, roofprints, siting_review, solar_regions, solartech, stations, vworld, waterbodies, weather)
-from . import chat_import
-from .engine import catalog, siting, guideline
+from . import chat_design, chat_document, chat_import, doc_conditions
+from .support_chat import has_capacity
+from .engine import catalog, guideline, siting, solarmarket
 from .geocoding import search_places
 from .legacy_data import readable
 from .seed import seed_candidates
@@ -301,17 +302,25 @@ def create_app(repository=None, seed=None):
     @app.post("/api/support/file-preview")
     def chat_file_preview(file: UploadFile = File(...)):
         try:
-            return chat_import.preview(file.filename or "", file.file.read(MAX_BYTES + 1))
+            name = file.filename or ""
+            if os.path.splitext(name)[1].casefold() in doc_conditions.DOC_EXTENSIONS:
+                # Installation conditions written in a PDF, 한글 or Word document.
+                return doc_conditions.extract(name, file.file.read(doc_conditions.DOC_MAX_BYTES + 1),
+                                              allow_model=has_capacity)
+            return chat_import.preview(name, file.file.read(MAX_BYTES + 1))
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
 
     @app.post("/api/projects/{identifier}/support/apply")
     def apply_chat_file(identifier: str, payload: chat_import.ApplyRow, request: Request):
+        return apply_chat_conditions(identifier, payload, request)
+
+    def apply_chat_conditions(identifier, payload, request, *, document=False):
         repo = request.app.state.repo
         with repo.lock:
             find(repo, "projects", identifier)
             try:
-                action = chat_import.prepare(repo, identifier, payload)
+                action = chat_import.prepare(repo, identifier, payload, document=document)
             except ValueError as error:
                 raise HTTPException(422, str(error)) from error
             if action["kind"] != "new":
@@ -331,6 +340,49 @@ def create_app(repository=None, seed=None):
                 raise
             touch(repo, identifier)
             return {"kind": "applied", "candidate": candidate, "design": design}
+
+    @app.post("/api/projects/{identifier}/support/document")
+    def apply_chat_document(identifier: str, payload: chat_document.DocumentRequest, request: Request):
+        values = chat_document.read_answer(payload)
+        if payload.candidate_id:
+            # The selected candidate provides its own location and installation type.
+            values = {key: value for key, value in values.items() if key not in chat_import.SITE_FIELDS}
+        result = apply_chat_conditions(identifier, payload.model_copy(update={"values": values}), request, document=True)
+        if result["kind"] != "questions":
+            return result
+        fields = result["fields"]
+        coordinate_keys = {"latitude", "longitude"}
+        if not coordinate_keys & values.keys() and coordinate_keys <= {field["key"] for field in fields}:
+            places = chat_document.places_for(values, payload.view)
+            if len(places) == 1:
+                place = places[0]
+                values.update(name=values.get("name") or place["label"].split(" · ")[0][:120],
+                              latitude=str(place["latitude"]), longitude=str(place["longitude"]))
+                result = apply_chat_conditions(identifier, payload.model_copy(update={"values": values}), request, document=True)
+            else:
+                query = values.get("address") or values.get("name")
+                message = ("검색 결과 중 어느 장소를 분석할까요?" if places else
+                           f"‘{query}’의 정확한 위치를 찾지 못했습니다. 시·군이 포함된 주소나 위도·경도를 알려주시겠어요?" if query else
+                           "어디에 설치할까요? 장소 이름, 주소 또는 위도·경도를 알려주세요.")
+                return {"kind": "questions", "fields": [chat_import.field_question("location", message)],
+                        "values": values, "places": places}
+        return {**result, "values": values} if result["kind"] == "questions" else result
+
+    @app.post("/api/projects/{identifier}/support/design")
+    def chat_design_conditions(identifier: str, payload: chat_design.DesignRequest, request: Request):
+        """Save the design conditions the chatbot recommended (or changed) as a new alternative."""
+        repo = request.app.state.repo
+        with repo.lock:
+            find(repo, "projects", identifier)
+            try:
+                design, lines = chat_design.build(repo, identifier, payload)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            candidate = readable("candidates", find(repo, "candidates", payload.candidate_id))
+            design = record(design, project_id=identifier)
+            repo.put("designs", design)
+            touch(repo, identifier)
+            return {"kind": "applied", "candidate": candidate, "design": design, "summary": "\n".join(lines)}
 
     @app.exception_handler(RequestValidationError)
     async def request_validation_error(request, error):
@@ -379,6 +431,8 @@ def create_app(repository=None, seed=None):
         values = defaults()
         return {"modules": [{"id": key, **value} for key, value in guideline.MODULES.items()],
                 "inverters": [{"id": key, **value} for key, value in catalog.INVERTERS.items()],
+                "solarmarket": {"updated": solarmarket.UPDATED, "url": solarmarket.CATALOG_URL,
+                                "references": solarmarket.REFERENCES},
                 "inverter_units": [{"kw": kw, "unit_cost": cost, "junction": guideline.JUNCTION[kw]}
                                    for kw, cost in guideline.INVERTER_UNITS.items()],
                 "string_example": guideline.STRING_EXAMPLE, "guideline": guideline.SOURCE, "defaults": values}
@@ -401,7 +455,7 @@ def create_app(repository=None, seed=None):
     @app.post("/api/capacity-preview")
     def capacity_preview(payload: dict = Body(...)):
         """Live module count / capacity for the design form, same rules as the analysis."""
-        from .engine.analysis import capacity_plan, design_strings
+        from .engine.analysis import _layout, capacity_plan, design_strings
 
         try:
             latitude = float(payload.get("latitude"))
@@ -417,16 +471,20 @@ def create_app(repository=None, seed=None):
         factors = guideline.site_factors(latitude, longitude)
         site = payload.get("site") if isinstance(payload.get("site"), dict) else {}
         try:
-            resolved, pitch, _ = siting.resolve({"latitude": latitude, "longitude": longitude, **site}, equipment, factors)
-            plan = capacity_plan(resolved, pitch)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
-        try:
+            site_fields = {key: value for key, value in site.items() if key in CandidateCreate.model_fields}
+            candidate = CandidateCreate.model_validate({**site_fields, "name": "용량 미리보기",
+                                                        "latitude": latitude, "longitude": longitude}).model_dump()
+            resolved, pitch, _ = siting.resolve(candidate, equipment, factors)
+            maximum = _layout(candidate, resolved, pitch)[1] if equipment["capacity_mode"] == "area" else None
+            plan = capacity_plan(resolved, pitch, maximum)
             strings = design_strings(plan, resolved)
+            used = strings["modules_used"]
+            dc_kw = used * resolved["module_power_w"] / 1000
+            inverter = guideline.inverter_design(dc_kw, resolved["inverter_configuration"], resolved["inverter_model"],
+                                                 strings["parallel"], resolved)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        used = strings["modules_used"]
-        return {**plan, "modules_used": used, "dc_kw": used * resolved["module_power_w"] / 1000,
+        return {**plan, "modules_used": used, "dc_kw": dc_kw, "inverter": inverter,
                 "tilt": resolved["tilt"], "azimuth": resolved["azimuth"], "string_warnings": strings["warnings"],
                 "module": {key: resolved.get(key) for key in ("module_model", "module_manufacturer", "module_power_w",
                                                               "module_width_m", "module_height_m", "module_source")}}
@@ -514,9 +572,12 @@ def create_app(repository=None, seed=None):
         return [row for row in result["predictions"] if row["plant_id"] == plant_id]
 
     @app.get("/api/geocoding/search")
-    def geocoding_search(q: str = Query(..., min_length=2, max_length=120)):
+    def geocoding_search(q: str = Query(..., min_length=2, max_length=120),
+                         west: float | None = None, south: float | None = None,
+                         east: float | None = None, north: float | None = None):
+        view = (west, south, east, north) if None not in (west, south, east, north) else None
         try:
-            return search_places(q)
+            return search_places(q, view)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
 
