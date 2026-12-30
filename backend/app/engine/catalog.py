@@ -1,5 +1,7 @@
 """User-provided module and NJ1 inverter additions on top of the team main catalog."""
 
+from . import solarmarket
+
 ELECTRICAL_KEYS = ('vmp_v', 'voc_v', 'voltage_temp_coeff_pct', 'gamma_pdc')
 
 # 혜민 정리 자료(2026-12-04): 원문 대조 결과. voltage_temp_coeff_pct는 Voc 온도계수(스트링 최대 직렬 수 계산용),
@@ -66,6 +68,10 @@ MODULES = {'senergy_sl85_66hdx_730u': {'label': '에스에너지 SL85-66HDX-730U
                     'short_label': 'LG LG340S2W-G4 (단종)',
                     'manufacturer': 'LG전자',
                     'series': 'LG340S2W-G4',
+                    'image': {'url': '/equipment/lg340s2w-g4.webp', 'label': 'LG340S2W-G4', 'representative': False},
+                    'source_url': 'https://www.lge.co.kr/uploads/kr/business/download/catalog/pop_cata_solar.PDF#page=6',
+                    'documents': [{'label': 'LG전자 제품 카탈로그',
+                                   'url': 'https://www.lge.co.kr/uploads/kr/business/download/catalog/pop_cata_solar.PDF#page=6'}],
                     'module_power_w': 340,
                     'module_width_m': 1.0,
                     'module_height_m': 1.96,
@@ -137,3 +143,19 @@ INVERTERS = {'dass_dsp_33125kshk_nj1': {'manufacturer': '㈜다쓰테크 (DASS T
                                          '한전 제출 전 정정본 또는 확인서를 받으세요. KS 정기심사 기한은 2026-12-05입니다.'],
                             'unit_cost': 18750000,
                             'price_basis': '제조사 가격 미공개 · 표 3-12 100 kW 단가 150,000원/kW 환산 (견적 가정)'}}
+
+
+def _merge_catalog(existing, supplier, alias):
+    for key, spec in supplier.items():
+        if key == alias:
+            # Preserve independently verified values and calculation rules for existing presets.
+            metadata = ("catalog_updated", "availability", "source_url", "documents", "image", "bnpi_power_w",
+                        "bnpi_voc_v", "bnpi_vmp_v", "bnpi_isc_a", "bnpi_imp_a", "bnpi_basis",
+                        "warranty", "performance_warranty", "warranty_terms", "carbon_grade")
+            existing[key] = {**{field: spec[field] for field in metadata if field in spec}, **existing[key]}
+        else:
+            existing[key] = spec
+
+
+_merge_catalog(MODULES, solarmarket.MODULES, solarmarket.MODULE_ALIAS)
+_merge_catalog(INVERTERS, solarmarket.INVERTERS, solarmarket.INVERTER_ALIAS)
