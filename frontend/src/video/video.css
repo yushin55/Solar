@@ -1,0 +1,54 @@
+/* SolarTech walkthrough video (/video). Stage is laid out at 1920×1080 and scaled to fit. */
+.pv-page { position: fixed; inset: 0; display: flex; flex-direction: column; background: #0b1220; color: #e5e7eb; font-family: "Pretendard Variable", Pretendard, "Noto Sans KR", "Malgun Gothic", sans-serif; }
+.pv-page.clean { background: #000; }
+.pv-top { height: 56px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 22px; font-size: 15px; color: #cbd5e1; }
+.pv-top a { display: flex; background: #fff; border-radius: 8px; padding: 5px 10px; }
+.pv-viewport { flex: 1; min-height: 0; display: grid; place-items: center; padding: 12px 16px; cursor: pointer; }
+.pv-viewport:fullscreen { padding: 0; background: #000; }
+.pv-page.clean .pv-viewport { padding: 0; cursor: default; }
+.pv-frame { position: relative; overflow: hidden; border-radius: 10px; box-shadow: 0 20px 60px rgba(0, 0, 0, .5); }
+.pv-page.clean .pv-frame, .pv-page.recording .pv-frame, .pv-viewport:fullscreen .pv-frame { border-radius: 0; box-shadow: none; }
+.pv-stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; overflow: hidden; background: #fff; color: #111827; word-break: keep-all; font-family: "Pretendard Variable", Pretendard, "Noto Sans KR", "Malgun Gothic", sans-serif; cursor: default; }
+.pv-stage * { box-sizing: border-box; }
+
+.pv-controls { height: 72px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 22px; background: #0f172a; }
+.pv-controls button { border: 0; background: transparent; color: inherit; cursor: pointer; padding: 8px; border-radius: 8px; display: inline-flex; align-items: center; font: inherit; }
+.pv-controls button:hover { background: rgba(255, 255, 255, .08); }
+.pv-controls .pv-play { width: 44px; height: 44px; justify-content: center; border-radius: 50%; background: #00b9ed; color: #0b1220; }
+.pv-scrub { flex: 1; position: relative; padding-bottom: 20px; margin: 0 8px; }
+.pv-scrub input { width: 100%; accent-color: #00b9ed; margin: 0; }
+.pv-marks { position: absolute; left: 0; right: 0; bottom: 0; height: 18px; }
+.pv-marks button { position: absolute; top: 0; padding: 1px 3px !important; font-size: 11px !important; color: #64748b; white-space: nowrap; }
+.pv-marks button.on { color: #fff; }
+.pv-time { font-size: 14px; color: #cbd5e1; font-variant-numeric: tabular-nums; }
+.pv-controls .pv-rec { gap: 8px; padding: 9px 16px; border-radius: 999px; background: #dc2626; color: #fff; font-size: 14px; font-weight: 700; }
+.pv-controls .pv-rec:hover { background: #b91c1c; }
+.pv-rec.on { animation: pv-pulse 1s infinite; }
+@keyframes pv-pulse { 50% { opacity: .6; } }
+.pv-notice { font-size: 13px; color: #fde68a; }
+
+/* walkthrough */
+.fv-layer { position: absolute; inset: 0; overflow: hidden; background: #f6f7f9; }
+.fv-layer img { position: absolute; left: 0; top: 0; width: 1920px; transform-origin: 0 0; }
+.fv-focus { position: absolute; border: 5px solid #ff9933; border-radius: 16px; box-shadow: 0 0 0 9999px rgba(15, 23, 42, .28), 0 10px 30px rgba(255, 153, 51, .35); pointer-events: none; }
+.fv-cursor { position: absolute; width: 0; height: 0; z-index: 5; }
+.fv-cursor svg { position: absolute; left: -7px; top: -5px; filter: drop-shadow(0 4px 8px rgba(0, 0, 0, .35)); }
+.fv-ripple { position: absolute; left: 0; top: 0; width: 90px; height: 90px; border-radius: 50%; border: 6px solid #00b9ed; background: rgba(0, 185, 237, .15); }
+
+.fv-caption { position: absolute; left: 50%; top: 30px; width: 1080px; height: 144px; z-index: 6; padding: 16px 26px 0; border-radius: 22px; background: rgba(9, 22, 44, .9); color: #fff; box-shadow: 0 20px 50px rgba(0, 0, 0, .3); backdrop-filter: blur(8px); }
+.fv-chapters { display: grid; grid-template-columns: repeat(8, 1fr); gap: 8px; }
+.fv-chapters span { display: flex; flex-direction: column; gap: 6px; font-size: 14px; font-weight: 600; color: rgba(255, 255, 255, .45); white-space: nowrap; }
+.fv-chapters span.done { color: rgba(255, 255, 255, .7); }
+.fv-chapters span.on { color: #fff; }
+.fv-chapters i { display: block; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, .18); overflow: hidden; }
+.fv-chapters u { display: block; height: 100%; background: #00b9ed; }
+.fv-chapters span.done u { background: rgba(0, 185, 237, .7); }
+.fv-text { display: flex; align-items: center; gap: 18px; margin-top: 13px; }
+.fv-text > b { flex: none; padding: 6px 15px; border-radius: 999px; background: #00b9ed; color: #06203a; font-size: 19px; font-weight: 800; }
+.fv-text strong { display: block; font-size: 31px; font-weight: 800; letter-spacing: -.035em; line-height: 1.2; }
+.fv-text p { margin: 4px 0 0; font-size: 20px; color: rgba(255, 255, 255, .78); letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fv-badge { position: absolute; right: 22px; top: -18px; padding: 6px 16px; border-radius: 999px; background: #ff9933; color: #2a1600; font-style: normal; font-size: 17px; font-weight: 700; }
+
+.fv-card { position: absolute; inset: 0; z-index: 8; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; background: #fff; }
+.fv-card p { margin: 34px 0 0; font-size: 46px; font-weight: 700; color: #0b1830; letter-spacing: -.035em; }
+.fv-card small { margin-top: 22px; font-size: 27px; color: #5b6474; font-weight: 500; }
