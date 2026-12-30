@@ -27,7 +27,7 @@ def client(repository):
 
 
 def workspace(client):
-    project = client.get("/api/projects").json()[0]
+    project = next(project for project in client.get("/api/projects").json() if project.get("demo"))
     return client.get(f"/api/projects/{project['id']}/workspace").json()
 
 
@@ -71,9 +71,15 @@ def test_seed_catalog_and_crud_persistence(client, repository):
     assert len(data["designs"]) == 5
     assert data["runs"] == []
     catalog = client.get("/api/catalogs").json()
-    assert {module["id"] for module in catalog["modules"]} == {
+    assert {module["id"] for module in catalog["modules"] if not module.get("catalog_provider")} == {
         "floating_450", "land_480", "qcells_xl_g11s_590", "hdhes_t440nf",
         "senergy_sl85_66hdx_730u", "ls_pvm_s350f4b", "lg_lg340s2w_w4"}
+    assert sum(bool(module.get("catalog_updated")) for module in catalog["modules"]) == 106
+    assert sum(bool(inverter.get("catalog_updated")) for inverter in catalog["inverters"]) == 144
+    assert all(item.get("image", {}).get("url", "").startswith("https://www.solarmarket.co.kr/products/")
+               for group in ("modules", "inverters") for item in catalog[group] if item.get("catalog_updated"))
+    lg = next(item for item in catalog["modules"] if item["id"] == "lg_lg340s2w_w4")
+    assert lg["image"]["url"] == "/equipment/lg340s2w-g4.webp"
     assert catalog["defaults"]["equipment"]["module_preset"] == "floating_450"
     created = client.post("/api/projects", json={"name": "새 사업", "description": "검토"})
     assert created.status_code == 201
