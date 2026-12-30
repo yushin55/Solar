@@ -48,6 +48,7 @@ export type CapacityPlan = {
   dc_kw?: number;
   tilt?: number;
   string_warnings?: string[];
+  inverter?: EquipmentInverter | null;
 };
 export type AngleRow = {
   tilt: number;
@@ -356,6 +357,8 @@ export type Result = {
       electrical_assumptions?: Record<string, number>;
       electrical_source?: string | null;
       inverter_catalog?: CatalogInverter | null;
+      module_catalog?: CatalogModule | null;
+      bnpi_capacity_kw?: number | null;
       module: {
         module_model: string;
         module_power_w: number;
@@ -390,16 +393,7 @@ export type Result = {
         basis: string;
         warnings: string[];
       };
-      inverter: {
-        units: { kw: number; count: number; unit_cost: number; model?: string }[];
-        ac_capacity_kw: number;
-        cost: number;
-        rule: string;
-        junction_boxes: { inverter_kw: number; channels: number; count: number }[];
-        junction_box_count: number;
-        requires_combiner?: boolean;
-        basis: string;
-      };
+      inverter: EquipmentInverter;
       grid: {
         voltage: string;
         network: string;
@@ -495,39 +489,71 @@ export type Workspace = {
   designs: Design[];
   runs: Run[];
 };
-export type CatalogInverter = {
+type CatalogSource = {
+  catalog_provider?: "solarmarket";
+  catalog_updated?: string;
+  availability?: string;
+  source_url?: string;
+  documents?: { label: string; url: string }[];
+  image?: { url: string; label: string; representative: boolean };
+};
+
+export type EquipmentInverter = {
+  units: { kw: number; count: number; unit_cost: number; model?: string }[];
+  ac_capacity_kw: number;
+  cost: number;
+  rule: string;
+  junction_boxes: { inverter_kw: number; channels: number; count: number }[];
+  junction_box_count: number;
+  requires_combiner?: boolean;
+  basis: string;
+  warnings?: string[];
+  string_limits?: {
+    strings_per_unit: number | null;
+    strings_on_busiest_unit: number;
+    string_imp_a: number | null;
+    string_isc_hot_a: number | null;
+    current_basis: string;
+  } | null;
+};
+
+export type CatalogInverter = CatalogSource & {
   id: string;
   manufacturer: string;
   model: string;
   kw: number;
   max_kva?: number;
   rating?: string;
-  max_efficiency_pct: number;
+  max_efficiency_pct?: number | null;
   euro_efficiency_pct: number | null;
   max_efficiency_qualifier?: string;
   certified_efficiency_pct?: number;
   mppt: number | string;
   channels: number | null;
   fuse_a?: string;
-  weight_kg: number | string;
-  size_mm: string;
-  features: string[];
+  weight_kg?: number | string;
+  weight_label?: string;
+  size_mm?: string;
+  features?: string[];
   unit_cost: number;
   price_basis: string;
   source: string;
-  warranty: string | null;
+  warranty?: string | null;
   requires_combiner?: boolean;
   mppt_min_v?: number;
   mppt_max_v?: number;
   full_power_mppt_min_v?: number;
   max_dc_voltage_v?: number;
-  startup_voltage_v?: number;
-  nominal_dc_voltage_v?: number;
-  max_input_current_a?: number;
-  max_short_circuit_current_a?: number;
+  startup_voltage_v?: number | null;
+  nominal_dc_voltage_v?: number | null;
+  max_input_current_a?: number | null;
+  max_short_circuit_current_a?: number | null;
   max_dc_input_power_w?: number;
   max_pv_capacity_kwp?: number | null;
   ac_voltage_v?: number;
+  ac_rating?: string;
+  strings_per_mppt?: (number | null)[];
+  manufacturer_datasheet?: string;
   ac_frequency_hz?: number;
   max_ac_current_a?: number;
   power_factor?: number;
@@ -547,7 +573,7 @@ export type Catalog = {
     finance: FinanceSettings;
   };
   inverters?: CatalogInverter[];
-  modules: {
+  modules: (CatalogSource & {
     id: string;
     label: string;
     module_power_w: number;
@@ -582,13 +608,27 @@ export type Catalog = {
     nmot_c?: string;
     bifaciality_pct?: number;
     bifaciality_note?: string;
+    bnpi_power_w?: number | null;
+    bnpi_basis?: string | null;
+    warranty?: string;
+    performance_warranty?: string;
+    warranty_terms?: string;
+    carbon_grade?: string;
+    load_rating?: string;
+    catalog_use?: string;
+    estimated_temperature_coefficients?: string[];
     /** suitable: 수상 전용·가능, unsuitable: 지상·지붕용, unconfirmed: 제조사 확인 필요 */
     floating?: "suitable" | "unsuitable" | "unconfirmed";
     floating_note?: string;
     discontinued?: string;
     source_verified?: boolean;
     warnings?: string[];
-  }[];
+  })[];
+  solarmarket?: {
+    updated: string;
+    url: string;
+    references: { label: string; detail: string; url: string }[];
+  };
   guideline: string;
 };
 export type CatalogModule = Catalog["modules"][number];
