@@ -90,8 +90,7 @@ class Equipment(StrictModel):
     tilt_mode: Literal["guideline", "manual"] = "guideline"
     tilt: float = Field(default=30, ge=0, le=90)
     azimuth: float = Field(default=180, ge=90, le=270)
-    module_preset: Literal["floating_450", "land_480", "qcells_xl_g11s_590", "hdhes_t440nf",
-                           "senergy_sl85_66hdx_730u", "ls_pvm_s350f4b", "lg_lg340s2w_w4", "custom"] = "floating_450"
+    module_preset: str = Field(default="floating_450", max_length=120)
     module_manufacturer: str = Field(default="", max_length=120)
     module_model: Name = "수상용 단결정 450 Wp (가이드라인 표 3-9)"
     module_source: str = Field(default="", max_length=300)
@@ -114,13 +113,31 @@ class Equipment(StrictModel):
     spacing_mode: Literal["guideline", "manual"] = "guideline"
     row_spacing_m: float = Field(default=1.2, ge=0, le=100)
     inverter_configuration: Literal["auto", "multi", "single"] = "auto"
-    inverter_model: Literal["guideline", "dass_dsp_33125kshk_nj1"] = "guideline"
+    inverter_model: str = Field(default="guideline", max_length=120)
     purpose: Literal["sale", "self"] = "sale"
     gamma_pdc: float = Field(default=-0.0035, ge=-0.02, le=0)
     inverter_efficiency: float = Field(default=0.96, ge=.5, le=1)
     system_loss_pct: float = Field(default=14, ge=0, lt=100)
     shading_loss_pct: float = Field(default=0, ge=0, lt=100)
     energy_basis: Literal["v8", "team", "calibrated", "physics"] = "v8"
+
+    @field_validator("module_preset")
+    @classmethod
+    def known_module(cls, value):
+        from .engine.guideline import MODULES
+
+        if value != "custom" and value not in MODULES:
+            raise ValueError("등록된 모듈을 선택하세요.")
+        return value
+
+    @field_validator("inverter_model")
+    @classmethod
+    def known_inverter(cls, value):
+        from .engine.catalog import INVERTERS
+
+        if value != "guideline" and value not in INVERTERS:
+            raise ValueError("등록된 인버터를 선택하세요.")
+        return value
 
 
 class SolarEstimateRequest(StrictModel):
