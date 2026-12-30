@@ -22,7 +22,7 @@ import type { ClimateMode, MapSelection } from "./MapView";
 
 export const WIZARD_STEPS = [
   { no: 1, label: "후보지 선택", title: "1단계 · 후보지 선택", lead: "지도에서 건축물·지상·수상 경계를 선택하면 기본 정보, 저장된 분석 결과, 규제요인을 확인할 수 있습니다." },
-  { no: 2, label: "설계 조건", title: "2단계 · 설계 조건 입력", lead: "모듈·설비 용량과 패널 각도·방향을 입력합니다. ‘다음’을 누르면 저장하고 분석을 시작합니다." },
+  { no: 2, label: "설계 조건", title: "2단계 · 설계 조건 입력", lead: "설비, 설치 조건, 공사비와 수익을 탭에서 조정하세요. ‘다음’을 누르면 분석을 시작합니다." },
   { no: 3, label: "발전량 예측", title: "3단계 · 설치용량과 발전량 예측", lead: "설치대상지 조건과 설치용량, 운영실적으로 보정한 월별 발전량과 오차 범위입니다." },
   { no: 4, label: "공사비", title: "4단계 · 개략공사비", lead: "공사비 단가를 입력하고, 모듈·인버터(가이드라인 단가)와 부유체·계류·전기·토목(견적 가정)으로 산정한 초기 투자비를 확인합니다." },
   { no: 5, label: "예상 수익", title: "5단계 · 예상수익", lead: "판매 방식·단가와 재무 조건을 입력하고, 출력제한을 반영한 연간 매출과 판매단가 시나리오별 결과를 확인합니다." },
@@ -96,7 +96,7 @@ export default function Wizard(p: WizardProps) {
   }
 
   return (
-    <div className={`wizard${p.step === 1 ? " map-workspace" : ""}`}>
+    <div className={`wizard${p.step === 1 ? " map-workspace" : p.step === 2 ? " design-workspace" : ""}`}>
       <ol className="stepper" aria-label="검토 단계">
         {WIZARD_STEPS.map((s) => {
           const state =
@@ -128,11 +128,11 @@ export default function Wizard(p: WizardProps) {
 
       <section className="wizard-head">
         <h2>{info.title}</h2>
-        <p>{info.lead}</p>
+        {p.step !== 2 && <p>{info.lead}</p>}
         {p.candidate && p.step > 1 && (
           <span className="wizard-context">
             <MapPin size={14} aria-hidden="true" /> {p.candidate.name}
-            {p.design && <> · {p.design.name}</>}
+            {p.step !== 2 && p.design && <> · {p.design.name}</>}
           </span>
         )}
       </section>
@@ -510,10 +510,19 @@ function WeatherLink({ info }: { info: SiteInfo | null }) {
 }
 
 function DesignStep(p: WizardProps) {
+  const [latestCatalog, setLatestCatalog] = useState<Catalog | null>(null);
+  useEffect(() => {
+    const request = new AbortController();
+    // The editor can be opened after the server's catalog has changed.
+    void api<Catalog>("/catalogs", { cache: "no-store", signal: request.signal })
+      .then((catalog) => { if (!request.signal.aborted) setLatestCatalog(catalog); })
+      .catch(() => { /* Keep the catalog loaded by the workspace. */ });
+    return () => request.abort();
+  }, []);
+  const catalog = latestCatalog ?? p.catalog;
   const designs = p.workspace.designs.filter((d) => d.candidate_id === p.candidate?.id);
   return (
     <div className="design-step">
-      <p className="design-default-hint">기본값으로 채워져 있어요. 현장에 맞게 수정한 뒤 분석하세요.</p>
       <div className="design-bar">
         <label className="field">
           <span>설계 대안</span>
@@ -534,7 +543,6 @@ function DesignStep(p: WizardProps) {
         <button className="btn ghost danger-text" disabled={!p.design || designs.length < 2} onClick={p.onDeleteDesign}>
           대안 삭제
         </button>
-        <span className="hint">같은 후보지에 조건을 달리한 대안을 여러 개 만들어 비교할 수 있습니다.</span>
       </div>
       {p.draft ? (
         <DesignEditor
@@ -543,11 +551,11 @@ function DesignStep(p: WizardProps) {
           onSave={p.onSaveDesign}
           dirty={p.dirty}
           saving={p.saving}
-          tabs={["equipment", "angles"]}
           context={{
             candidate: p.candidate,
-            modules: p.catalog?.modules ?? [],
-            inverters: p.catalog?.inverters ?? [],
+            modules: catalog?.modules ?? [],
+            inverters: catalog?.inverters ?? [],
+            solarmarket: catalog?.solarmarket,
             angles: p.activeRun?.result?.steps.site.angles ?? null,
             analysedTilt: p.activeRun?.result?.steps.site.tilt,
             requiredPrice: p.activeRun?.result?.economics.required_price_per_kwh ?? null,
