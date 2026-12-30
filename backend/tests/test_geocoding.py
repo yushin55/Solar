@@ -16,6 +16,8 @@ def isolated_geocoder(monkeypatch):
     monkeypatch.setattr(geocoding, "_cache", geocoding.OrderedDict())
     monkeypatch.setattr(geocoding, "_last_request_at", None)
     monkeypatch.setattr(geocoding, "_request_upstream", lambda query: pytest.fail("Unexpected live geocoder request"))
+    # Mapped-name lookup has its own tests (test_placesearch.py); keep these offline.
+    monkeypatch.setattr(geocoding.placesearch, "search", lambda query, view=None, regions=(): [])
 
 
 @pytest.mark.parametrize("query,label", [
