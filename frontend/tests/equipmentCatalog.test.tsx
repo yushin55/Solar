@@ -55,7 +55,7 @@ it.each(modules)("shows the verified specs of $series without leftover 미제공
   expect(document.body.textContent).not.toMatch(/미제공|무게·허용하중·수상 적용성도 미확인|undefined|null%/);
   expect(screen.queryAllByRole("img")).toHaveLength(0);
   // 카탈로그에 확인된 Vmp·Voc가 있으면 고급 입력에 가정값 칸을 다시 띄우지 않는다.
-  fireEvent.click(screen.getByText("전기 사양·발전량 모델 (고급)"));
+  fireEvent.click(screen.getByText("전기 사양 (고급)"));
   expect(screen.queryByRole("spinbutton", { name: "모듈 최대전압 Vmp" })).toBeNull();
 });
 
@@ -71,12 +71,55 @@ it("separates NJ1 certified efficiency from the editable calculation assumption 
   const onChange = vi.fn();
   render(<DesignEditor design={design(modules[0])} context={{ modules: catalog.modules, inverters: catalog.inverters }}
     onChange={onChange} onSave={() => {}} dirty={false} saving={false} />);
-  expect(screen.getByText("97.61% (유로효율로 사용 안 함)")).toBeTruthy();
-  expect(screen.getByText("200~800 V / 395~800 V")).toBeTruthy();
+  expect(screen.getByText("97.61%")).toBeTruthy();
+  expect(screen.getByText("200~800 V · 정격출력 395~800 V")).toBeTruthy();
   expect(screen.getByText("외부 접속반 수량·비용은 별도 견적이 필요합니다.")).toBeTruthy();
-  fireEvent.click(screen.getByText("전기 사양·발전량 모델 (고급)"));
+  fireEvent.click(screen.getByText("전기 사양 (고급)"));
   const efficiency = screen.getByRole("spinbutton", { name: "계산용 인버터 효율 · 유로효율 미확인" });
   expect((efficiency as HTMLInputElement).value).toBe("0.96");
   fireEvent.change(efficiency, { target: { value: "0.953" } });
   expect(onChange.mock.lastCall?.[0].equipment.inverter_efficiency).toBe(.953);
+});
+
+it("shows selected equipment photos and preserves the selected generation model", () => {
+  const linked = {
+    ...modules[0], id: "solarmarket_hd_hyundai_his_t640nj_es", label: "HiS-T640NJ-ES",
+    manufacturer: "HD현대", catalog_provider: "solarmarket" as const,
+    catalog_updated: "2026-12-15", bnpi_power_w: 706,
+    source_url: "https://www.solarmarket.co.kr/products/module/hd-hyundai/",
+    image: { url: "https://www.solarmarket.co.kr/products/module/hd-hyundai/img/hdm/nj.webp",
+      label: "NJ 시리즈", representative: true },
+    documents: [{ label: "데이터시트", url: "https://files.solarmarket.co.kr/test.pdf" }],
+  };
+  const onChange = vi.fn();
+  const initial = design(modules[0]);
+  initial.equipment.energy_basis = "v8";
+  const marketInverter: CatalogInverter = {
+    ...inverter,
+    id: "solarmarket_solplanet_asw125k_lt_kr",
+    model: "ASW125K-LT-KR", manufacturer: "솔플래닛", mppt: 10, euro_efficiency_pct: 98.3,
+    image: { url: "https://www.solarmarket.co.kr/products/inverter/solplanet/img/sp/asw125k.webp",
+      label: "ASW125K-LT-KR", representative: false },
+  };
+  const props = { context: { modules: [...modules, linked], inverters: [inverter, marketInverter] },
+    onChange, onSave: () => {}, dirty: false, saving: false };
+  const { rerender } = render(<DesignEditor {...props} design={initial} />);
+  fireEvent.change(screen.getByRole("combobox", { name: "모듈" }), { target: { value: linked.id } });
+  const chosen = onChange.mock.lastCall?.[0];
+  expect(chosen.equipment).toMatchObject({ module_preset: linked.id, energy_basis: "v8" });
+  rerender(<DesignEditor {...props} design={chosen} />);
+  const img = screen.getByRole("img", { name: "NJ 시리즈 대표 사진" });
+  expect(img.getAttribute("src")).toBe(linked.image.url);
+  expect(screen.getByText("시리즈 대표 사진")).toBeTruthy();
+  fireEvent.click(screen.getByText("모듈 사양·자료"));
+  expect(screen.getByText("양면 조건 출력 (BNPI)")).toBeTruthy();
+  expect(screen.getByRole("link", { name: "데이터시트" }).getAttribute("href")).toBe(linked.documents[0].url);
+  fireEvent.change(screen.getByRole("combobox", { name: "인버터 기종" }), { target: { value: marketInverter.id } });
+  const both = onChange.mock.lastCall?.[0];
+  expect(both.equipment).toMatchObject({ module_preset: linked.id, inverter_model: marketInverter.id, energy_basis: "v8" });
+  rerender(<DesignEditor {...props} design={both} />);
+  const inverterPhoto = screen.getByRole("img", { name: "ASW125K-LT-KR 제품 사진" });
+  expect(inverterPhoto.getAttribute("src")).toBe(marketInverter.image!.url);
+  fireEvent.error(inverterPhoto);
+  expect(screen.getByText("사진을 불러올 수 없음")).toBeTruthy();
 });
