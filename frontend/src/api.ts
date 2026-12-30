@@ -1,3 +1,5 @@
+import type { Run } from "./types";
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch("/api" + path, {
     ...init,
@@ -64,7 +66,29 @@ export type WeatherStatus = {
   retry_after_s: number;
 };
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function sleep(ms: number, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, ms);
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
+export async function waitForRun(id: string, signal: AbortSignal): Promise<Run> {
+  let run = await api<Run>(`/runs/${id}`, { signal });
+  while (run.status === "pending" || run.status === "running") {
+    await sleep(2000, signal);
+    run = await api<Run>(`/runs/${id}`, { signal });
+  }
+  return run;
+}
 
 // New sites need 30 years of hourly weather from Open-Meteo, whose free API
 // allows only so many calls a minute, so the server fetches it in short steps.
@@ -73,12 +97,14 @@ export async function prepareWeather(
   candidateId: string,
   onProgress?: (status: WeatherStatus) => void,
   maxSteps = 40,
+  signal?: AbortSignal,
 ): Promise<WeatherStatus | null> {
   for (let step = 0; step < maxSteps; step++) {
     let status: WeatherStatus;
     try {
       status = await api<WeatherStatus>(`/candidates/${candidateId}/weather`, {
         method: "POST",
+        signal,
       });
     } catch (e) {
       // A server without this step (older deployment) downloads during the
@@ -90,7 +116,7 @@ export async function prepareWeather(
     if (status.complete) return status;
     onProgress?.(status);
     if (status.retry_after_s > 0)
-      await sleep(Math.min(status.retry_after_s, 60) * 1000);
+      await sleep(Math.min(status.retry_after_s, 60) * 1000, signal);
   }
   throw new Error(
     "기상자료 준비가 오래 걸리고 있습니다. 받은 연도는 저장되었으니 잠시 후 다시 분석하세요.",
