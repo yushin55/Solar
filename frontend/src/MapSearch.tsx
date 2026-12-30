@@ -7,7 +7,7 @@ export type SearchLocation = {
   latitude: number;
   longitude: number;
   bbox: [number, number, number, number];
-  source: "local" | "nominatim";
+  source: "local" | "nominatim" | "kakao" | "osm";
   kind: "region" | "place";
 };
 type SearchResponse = {
@@ -18,8 +18,11 @@ type SearchResponse = {
 };
 export default function MapSearch({
   onSelect,
+  view,
 }: {
   onSelect: (location: SearchLocation) => void;
+  /** The visible map rectangle, so names are looked up where the user is looking. */
+  view?: () => [number, number, number, number] | null;
 }) {
   const [query, setQuery] = useState(""),
     [response, setResponse] = useState<SearchResponse | null>(null),
@@ -51,8 +54,10 @@ export default function MapSearch({
     setOpen(true);
     setResponse(null);
     try {
+      const box = view?.();
+      const area = box ? `&west=${box[0]}&south=${box[1]}&east=${box[2]}&north=${box[3]}` : "";
       const data = await api<SearchResponse>(
-        `/geocoding/search?q=${encodeURIComponent(value)}`,
+        `/geocoding/search?q=${encodeURIComponent(value)}${area}`,
         { signal: request.signal },
       );
       if (!request.signal.aborted) setResponse(data);
@@ -78,7 +83,7 @@ export default function MapSearch({
       >
         <input
           aria-label="지도 지역 검색"
-          placeholder="지역 이름 또는 위도, 경도 (예: 충주시)"
+          placeholder="지역·아파트·건물 이름 또는 위도, 경도"
           value={query}
           maxLength={120}
           onChange={(event) => setQuery(event.target.value)}
