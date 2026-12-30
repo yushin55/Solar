@@ -45,6 +45,8 @@ SITE_ALIASES = {**{v: k for k, v in SITE_TYPES.items()}, **{k: k for k in SITE_T
                 "정수장부지": "plant", "침전지상부": "basin"}
 SITE_FIELDS = {"name", "address", "latitude", "longitude", "site_type"}
 TEXT_FIELDS = {"name", "address", "design_name", "module_model"}
+SIZE_MODES = {"target_capacity_kw": "capacity", "module_count": "count", "site_area_m2": "site_area"}
+GUIDELINE_TILT = "가이드라인"
 
 
 def normalized(value):
@@ -140,7 +142,9 @@ class ApplyRow(StrictModel):
 
 def field_question(key, message=None, choices=None):
     label = HEADINGS[key][0] if key in HEADINGS else "후보지"
-    return {"key": key, "label": label, "message": message or f"{label}을 입력하세요.",
+    question = {"site_type": "어떤 유형으로 설치할까요? 아래에서 선택하거나 ‘수상’처럼 답해 주세요.",
+                "latitude": "위도가 몇 도인가요? 예: 36.60", "longitude": "경도가 몇 도인가요? 예: 126.81"}
+    return {"key": key, "label": label, "message": message or question.get(key, f"‘{label}’ 값은 얼마인가요?"),
             "choices": choices or []}
 
 
@@ -187,7 +191,7 @@ def clarification(fields):
     return {"kind": "questions", "fields": fields}
 
 
-def prepare(repo, project_id, payload):
+def prepare(repo, project_id, payload, *, document=False):
     """Return a clarification or validated inputs. No writes during resolution."""
     values, issues = {}, []
     for key, raw in payload.values.items():
@@ -195,7 +199,8 @@ def prepare(repo, project_id, payload):
             raise ValueError("지원하지 않는 열입니다.")
         if raw.strip():
             try:
-                values[key] = parse_cell(key, raw.strip())
+                values[key] = (GUIDELINE_TILT if document and key == "tilt" and raw.strip() == GUIDELINE_TILT
+                               else parse_cell(key, raw.strip()))
             except ValueError as exc:
                 issues.append(field_question(key, str(exc)))
     for key, low, high in (("latitude", 33, 39), ("longitude", 124, 132)):
@@ -203,24 +208,26 @@ def prepare(repo, project_id, payload):
             issues.append(field_question(key, f"{low}~{high} 범위의 국내 좌표를 입력하세요."))
     if issues:
         return clarification(issues)
-    if not values:
+    if not values and not document:
         raise ValueError("적용할 후보지 또는 설계 값이 없습니다.")
     if not values.get("name") and (("latitude" in values) != ("longitude" in values)):
         return clarification([field_question("longitude" if "latitude" in values else "latitude")])
 
     sites = [readable("candidates", c) for c in repo.list("candidates") if c["project_id"] == project_id]
     has_identity = any(k in values for k in ("name", "latitude", "longitude", "address"))
+    address = values.get("address")
     matches = [c for c in sites if has_identity and
                all(k not in values or abs(c[k] - values[k]) < 0.00001 for k in ("latitude", "longitude")) and
                ("name" not in values or normalized(c["name"]) == normalized(values["name"])) and
                ("site_type" not in values or c["site_type"] == values["site_type"]) and
-               ("address" not in values or "name" in values or "latitude" in values or c.get("file_address") == values["address"])]
+               (not address or "name" in values or "latitude" in values or c.get("file_address") == address
+                or (document and normalized(c["name"].split(" (", 1)[0]) == normalized(address)))]
     if not has_identity:
         if payload.candidate_id and not any(c["id"] == payload.candidate_id for c in sites):
             raise ValueError("파일을 첨부할 때 선택한 후보지를 찾을 수 없습니다. 대상 후보지를 다시 선택하세요.")
         matches = [c for c in sites if c["id"] == payload.candidate_id
                    and ("site_type" not in values or c["site_type"] == values["site_type"])]
-        if not matches:
+        if not matches and not document:
             matches = [c for c in sites if "site_type" not in values or c["site_type"] == values["site_type"]]
     if payload.chosen_id:
         matches = [c for c in matches if c["id"] == payload.chosen_id]
@@ -236,18 +243,29 @@ def prepare(repo, project_id, payload):
         missing = [field_question(k) for k in ("latitude", "longitude", "site_type") if k not in values]
         if missing:
             return clarification(missing)
-        candidate = CandidateCreate(name=values.get("name") or values.get("address") or Path(payload.filename).stem[:120] or "파일 후보지",
+        location_name = f"위도 {values['latitude']:g}, 경도 {values['longitude']:g}" if document else Path(payload.filename).stem[:120]
+        candidate = CandidateCreate(name=values.get("name") or values.get("address") or location_name or "파일 후보지",
                                     latitude=values["latitude"], longitude=values["longitude"], site_type=values["site_type"],
-                                    source=f"챗봇 첨부 · {payload.filename}").model_dump()
+                                    source=f"챗봇 첨부 · {payload.filename}" if payload.filename else "챗봇 입력").model_dump()
         if values.get("address"):
             candidate["file_address"] = values["address"]
 
     alternatives = [readable("designs", d) for d in repo.list("designs")
                     if existing and d["project_id"] == project_id and d["candidate_id"] == existing["id"]]
     base = next((d for d in alternatives if d["id"] == payload.design_id), None)
-    key = hashlib.sha256(json.dumps(values, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    if document and not base and not payload.candidate_id:
+        missing = []
+        if not candidate.get("geometry") and not values.keys() & SIZE_MODES.keys():
+            missing.append(field_question("target_capacity_kw", "목표 설비용량은 몇 kW인가요? ‘500 kW’, ‘모듈 800장’, ‘부지면적 5,000㎡’처럼 답해 주세요."))
+        if "tilt" not in values:
+            missing.append(field_question("tilt", "설치 경사각은 몇 도인가요? ‘20도’처럼 답하거나 아래의 권장 경사각을 선택해 주세요.",
+                                          [(GUIDELINE_TILT, "가이드라인 권장 경사각")]))
+        if missing:
+            return clarification(missing)
+    signature = {"document": values, "design_id": base["id"] if base else ""} if document else values
+    key = hashlib.sha256(json.dumps(signature, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     already = next((d for d in alternatives if d.get("chat_row_key") == key), None)
-    if not already and not (values.keys() - SITE_FIELDS):
+    if not already and not (values.keys() - SITE_FIELDS) and (not document or base):
         already = base or next(iter(alternatives), None)
     if already:
         return {"kind": "selected", "candidate": candidate, "design": already}
@@ -257,7 +275,11 @@ def prepare(repo, project_id, payload):
         for group in settings:
             settings[group].update(base[group])
     eq = settings["equipment"]
+    if document and not base and candidate.get("geometry"):
+        eq.update(capacity_mode="area", area_use_pct=10 if candidate["site_type"] == "floating" else 65)
     for field, value in values.items():
+        if field == "tilt" and value == GUIDELINE_TILT:
+            continue
         if field in eq:
             eq[field] = value
         elif field in settings["finance"]:
@@ -265,18 +287,19 @@ def prepare(repo, project_id, payload):
     if "fixed_price" in values:
         settings["finance"]["sale_mode"] = "fixed"
     if "tilt" in values:
-        eq["tilt_mode"] = "manual"
+        eq["tilt_mode"] = "guideline" if values["tilt"] == GUIDELINE_TILT else "manual"
     if "module_power_w" in values or "module_model" in values:
         eq.update(module_preset="custom", module_model=values.get("module_model") or f"파일 입력 {eq['module_power_w']:g} W",
                   module_manufacturer="", module_source="챗봇 첨부 · 미입력 제원은 설계 초기값")
         if "module_power_w" in values:
             eq["module_price"] = eq["module_power_w"] * (500 if candidate["site_type"] == "floating" else 480)
-    for field, mode in (("target_capacity_kw", "capacity"), ("module_count", "count"), ("site_area_m2", "site_area")):
+    for field, mode in SIZE_MODES.items():
         if field in values:
             eq["capacity_mode"] = mode
             break
+    name = f"{Path(payload.filename).stem[:106]} · 파일 설계" if payload.filename else "챗봇 분석안"
     try:
-        design = DesignCreate(name=values.get("design_name") or f"{Path(payload.filename).stem[:106]} · 파일 설계",
+        design = DesignCreate(name=values.get("design_name") or name,
                               candidate_id=candidate.get("id", "pending"), **settings).model_dump()
     except ValidationError as exc:
         return clarification([field_question(str(e["loc"][-1]), e["msg"]) for e in exc.errors()])
