@@ -182,7 +182,7 @@ def array_pitch(module_height_m, rows, tilt):
     return {"array_length_m": length, "plan_depth_m": depth, "gap_m": gap, "pitch_m": depth + gap}
 
 
-def string_design(module_count, electrical):
+def string_design(module_count, electrical, *, round_up=False):
     """표 3-13: allowed series count range and the chosen series/parallel layout."""
     vmp = number(electrical, "vmp_v", default=STRING_EXAMPLE["vmp_v"], minimum=1, maximum=200)
     voc = number(electrical, "voc_v", default=STRING_EXAMPLE["voc_v"], minimum=1, maximum=250)
@@ -201,8 +201,14 @@ def string_design(module_count, electrical):
     inverter = catalog.INVERTERS.get(electrical.get("inverter_model"), {})
     mppt_min = inverter.get("full_power_mppt_min_v", inverter.get("mppt_min_v", MPPT_MIN_V))
     mppt_max = inverter.get("mppt_max_v", MPPT_MAX_V)
-    voc_max = inverter.get("max_dc_voltage_v", VOC_MAX_V)
-    maximum = min(math.floor(mppt_max / cold_vmp), math.floor(voc_max / cold_voc))
+    voc_max = min(inverter.get("max_dc_voltage_v", VOC_MAX_V),
+                  electrical.get("max_system_voltage_v", float("inf")))
+    market = inverter.get("catalog_provider") == "solarmarket" or electrical.get("catalog_provider") == "solarmarket"
+    limit_cold_voc, limit_cold_vmp = cold_voc, cold_vmp
+    if market:
+        limit_cold_voc = max(cold_voc, at(electrical.get("bnpi_voc_v") or voc, T_MIN_C))
+        limit_cold_vmp = max(cold_vmp, at(electrical.get("bnpi_vmp_v") or vmp, T_MIN_C, vmp_coeff))
+    maximum = min(math.floor(mppt_max / limit_cold_vmp), math.floor(voc_max / limit_cold_voc))
     warnings = []
     if inverter.get("voc_limit_at_10c_v"):
         # DASS 매뉴얼 p.29: 10 °C 이상에서 스트링 개방전압이 최대 입력전압의 90%를 넘으면 안 된다.
@@ -212,13 +218,30 @@ def string_design(module_count, electrical):
             warnings.append(f"{inverter['model']} 매뉴얼 규칙(10 °C 개방전압 ≤ {inverter['voc_limit_at_10c_v']:,} V)으로 "
                             f"직렬 최대 {limit_10c}장입니다.")
     minimum = max(math.ceil(mppt_min / hot_vmp), math.ceil(mppt_min / hot_voc))
+    if inverter.get("startup_voltage_v") and inverter.get("catalog_provider") == "solarmarket":
+        minimum = max(minimum, math.ceil(inverter["startup_voltage_v"] / hot_voc))
     if minimum > maximum:
         raise ValueError(f"모듈 전압으로 인버터 MPPT 설계 범위 {mppt_min:.0f}~{mppt_max:.0f} V를 만족하는 직렬 수가 없습니다.")
     series = (minimum + maximum) // 2
     parallel = module_count // series
+    if market:
+        # Keep one equal-length string type, fitting the site or meeting the capacity target.
+        nominal_voltage = inverter.get("nominal_dc_voltage_v")
+        preferred = nominal_voltage / vmp if nominal_voltage else series
+        choices = []
+        for length in range(minimum, maximum + 1):
+            strings = math.ceil(module_count / length) if round_up else module_count // length
+            if strings and strings * length <= 200000:
+                choices.append((abs(module_count - strings * length), abs(length - preferred), length, strings))
+        if choices:
+            _, _, series, parallel = min(choices)
+        else:
+            raise ValueError(f"요청한 모듈 수로 허용 직렬 범위 {minimum}~{maximum}장을 구성할 수 없습니다.")
     if parallel < 1:
         raise ValueError(f"모듈 수({module_count})가 직렬 {series}장보다 적습니다.")
-    if module_count % series:
+    if market and series * parallel != module_count:
+        warnings.append(f"직렬 {series}장 단위를 적용해 모듈 {module_count:,}장에서 {series * parallel:,}장으로 조정했습니다.")
+    elif not market and module_count % series:
         warnings.append(f"직렬 {series}장 단위로 맞추기 위해 모듈 {module_count % series}장을 제외했습니다.")
     if voc * series > 750:
         warnings.append(f"직렬군 개방전압 {voc * series:.0f} V > 750 V: KEC 521.1에 따라 울타리 등 안전조치가 필요합니다.")
@@ -232,29 +255,75 @@ def string_design(module_count, electrical):
             "warnings": warnings}
 
 
-def catalog_inverter_design(dc_kw, model_id, configuration="auto", parallel=None):
+def catalog_inverter_design(dc_kw, model_id, configuration="auto", parallel=None, equipment=None):
     """One catalog string-inverter model, enough units for AC ≥ DC (표 3-12 sizing rule)."""
     model = catalog.INVERTERS[model_id]
     count = max(1, math.ceil(dc_kw / model["kw"] - 1e-9))
     rule = f"카탈로그 {model['model']}: AC 용량 ≥ DC 용량이 되는 최소 대수"
+    warnings = list(model.get("warnings", []))
+    constraints = None
+    if parallel and equipment and "solarmarket" in (model.get("catalog_provider"), equipment.get("catalog_provider")):
+        constraints, checks = _market_string_limits(model, equipment, dc_kw / parallel)
+        warnings.extend(checks)
+        per_unit = constraints["strings_per_unit"]
+        if per_unit is not None:
+            count = max(count, math.ceil(parallel / per_unit))
+        rule = f"카탈로그 {model['model']}: AC 정격과 확인된 DC 입력 한도로 산정"
     if configuration == "multi" and count < 2:
         count, rule = 2, f"카탈로그 {model['model']}: 멀티구성 (사용자 선택, 최소 2대)"
-    warnings = []
-    warnings += model.get("warnings", [])
-    if not model.get("requires_combiner") and model["channels"] and parallel and parallel > model["channels"] * count:
+    if constraints is not None:
+        constraints["strings_on_busiest_unit"] = math.ceil(parallel / count)
+    elif not model.get("requires_combiner") and model["channels"] and parallel and parallel > model["channels"] * count:
         warnings.append(f"직렬군 {parallel}개 > {model['model']} 입력 채널 {model['channels']}CH × {count}대: "
                         "대수를 늘리거나 접속반이 필요합니다.")
     return {"units": [{"kw": model["kw"], "count": count, "unit_cost": model["unit_cost"], "model": model["model"]}],
             "ac_capacity_kw": float(model["kw"] * count), "unit_count": count, "cost": model["unit_cost"] * count,
             "rule": rule, "model_id": model_id, "junction_boxes": [], "junction_box_count": 0,
             "requires_combiner": model.get("requires_combiner", False),
-            "basis": f"{model['source']} 제원 · {model['price_basis']}", "warnings": warnings}
+            "basis": f"{model['source']} 제원 · {model['price_basis']}", "warnings": warnings,
+            "string_limits": constraints}
 
 
-def inverter_design(dc_kw, configuration="auto", model_id=None, parallel=None):
+def _market_string_limits(model, equipment, string_kw):
+    # Use the higher of STC and BNPI currents with the hot-module Isc adjustment.
+    imp = max(equipment.get("imp_a") or 0, equipment.get("bnpi_imp_a") or 0)
+    isc = max(equipment.get("isc_a") or 0, equipment.get("bnpi_isc_a") or 0)
+    isc *= 1 + max(0, equipment.get("isc_temp_coeff_pct", 0)) * (T_MAX_C - 25) / 100
+    currents = ((imp, model["max_input_current_a"]), (isc, model["max_short_circuit_current_a"]))
+    per_mppt = [math.floor(limit / current + 1e-9) for current, limit in currents if current and limit is not None]
+    current_limit = min(per_mppt, default=None)
+    ports = model.get("strings_per_mppt") or [None] * model["mppt"]
+    limits = []
+    if current_limit is not None:
+        limits.append(sum(min(port, current_limit) if port is not None else current_limit for port in ports))
+    if model["channels"] is not None and not model["requires_combiner"]:
+        limits.append(model["channels"])
+    pv_limit = model["max_pv_capacity_kwp"] or model.get("recommended_max_pv_kwp")
+    if pv_limit is not None:
+        limits.append(math.floor(pv_limit / string_kw + 1e-9))
+    per_unit = min(limits, default=None)
+    if per_unit == 0:
+        raise ValueError(f"{model['model']}의 전류 또는 DC 용량 한도에서 스트링 1개를 연결할 수 없습니다. 모듈 또는 인버터를 변경하세요.")
+    warnings = []
+    if any(not current or limit is None for current, limit in currents):
+        warnings.append("모듈 또는 인버터의 동작·단락전류 일부가 미확인입니다. MPPT별 병렬 수는 데이터시트로 확인하세요.")
+    if model["max_pv_capacity_kwp"] is None:
+        warnings.append("인버터 최대 PV 입력 용량이 미확인입니다. 대당 허용 DC 용량을 제조사에 확인하세요.")
+    if model["requires_combiner"]:
+        warnings.append("외부 접속반과 DC 보호장치의 채널·전류 정격 및 비용을 별도 견적으로 확인하세요.")
+    max_fuse = equipment.get("max_series_fuse_a")
+    fuse_options = model.get("fuse_options_a", [])
+    if max_fuse and fuse_options and not any(isc * 1.5 <= fuse <= max_fuse for fuse in fuse_options):
+        warnings.append(f"카탈로그 퓨즈 옵션에서 단락전류 1.5배와 모듈 최대 퓨즈 {max_fuse:g} A를 함께 만족하는 정격을 찾지 못했습니다.")
+    return {"strings_per_unit": per_unit, "string_imp_a": imp or None, "string_isc_hot_a": isc or None,
+            "current_basis": "STC·BNPI 중 높은 전류, Isc는 모듈 70°C 보정" if equipment.get("bnpi_isc_a")
+            else "STC 전류, Isc는 모듈 70°C 보정"}, warnings
+
+
+def inverter_design(dc_kw, configuration="auto", model_id=None, parallel=None, equipment=None):
     """표 3-12: multi-unit (≥2) at least cost unless one unit saves more than 20 %."""
     if model_id in catalog.INVERTERS:
-        return catalog_inverter_design(dc_kw, model_id, configuration, parallel)
+        return catalog_inverter_design(dc_kw, model_id, configuration, parallel, equipment)
     options = []
     # Within the table's 1 MW range multi-unit rows combine only 100/500 kW units;
     # 1,000 kW units appear there only as the single-unit option.
@@ -317,8 +386,10 @@ def resolve_equipment(equipment, factors):
     preset = MODULES.get(resolved.get("module_preset"))
     if preset:
         for key in ("module_power_w", "module_width_m", "module_height_m", "module_price",
-                    "vmp_v", "voc_v", "voltage_temp_coeff_pct", "vmp_temp_coeff_pct", "gamma_pdc"):
-            if key in preset:
+                    "vmp_v", "voc_v", "voltage_temp_coeff_pct", "vmp_temp_coeff_pct", "gamma_pdc", "catalog_provider",
+                    "imp_a", "isc_a", "isc_temp_coeff_pct", "max_system_voltage_v", "max_series_fuse_a",
+                    "bnpi_voc_v", "bnpi_vmp_v", "bnpi_isc_a", "bnpi_imp_a"):
+            if preset.get(key) is not None:
                 resolved[key] = preset[key]
         resolved.update(module_model=preset["label"], module_manufacturer=preset["manufacturer"],
                         module_source=preset["source"], module_price_source=preset["price_source"])
