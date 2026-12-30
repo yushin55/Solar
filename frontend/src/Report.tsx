@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { date, num } from "./api";
-import { MonthlyEnergyChart, ReviewSteps, Term, Verdict } from "./Steps";
+import { EquipmentSources, MonthlyEnergyChart, ReviewSteps, Term, Verdict } from "./Steps";
 import { basisLabel, energyBand } from "./energyBasis";
 import type { Run } from "./types";
 import { AssumptionTable, CapacityPlanCard, FinancingCard, ResultSummary, ScenarioTable, WeatherStationCard } from "./Business";
@@ -38,7 +38,7 @@ export default function ReportBody({ run, appendix }: { run: Run; appendix: Reac
   ];
   const steps: [string, string][] = [
     ["① 설치대상지", `${site.province} ${site.nearest_city} · ${site.structure_type === "seasonal" ? "가변형" : `고정형 ${site.tilt}°`} · 정남향 · 설계풍속 ${site.wind_speed_ms} m/s`],
-    ["② 기자재", `${equipment.module.module_power_w} W × ${num(equipment.module_count)}장 = ${num(result.capacity_dc_kw, 0)} kW · 인버터 ${equipment.inverter.units.map((u) => `${u.kw} kW×${u.count}`).join(" + ")} · ${equipment.grid.voltage}`],
+    ["② 기자재", `${equipment.module.module_model} · ${equipment.module.module_power_w} W × ${num(equipment.module_count)}장 = ${num(result.capacity_dc_kw, 0)} kW · 인버터 ${equipment.inverter.units.map((u) => `${u.model ? u.model + " " : ""}${u.kw} kW×${u.count}`).join(" + ")} · ${equipment.grid.voltage}`],
     ["③ 발전량", `연 ${num(result.annual_kwh / 1000, 0)} MWh · ${result.physics.years.length}년 기상(${result.physics.years[0]}~${result.physics.years.at(-1)}) · ${basisLabel(result)}`],
     ["④ 공사비", `${eok(costs.total)} · 연 유지관리 ${num(costs.annual_om / 10000)}만 원`],
     ["⑤ 수익", `1년차 ${eok(revenue.first_year_revenue, 2)} (${num(revenue.price_per_kwh, 0)}원/kWh${revenue.purpose === "self" ? ", 소내소비 포함" : ""})`],
@@ -46,7 +46,7 @@ export default function ReportBody({ run, appendix }: { run: Run; appendix: Reac
   ];
   const assumed = costs.items.filter((item) => item.source.includes("가정"));
   const checks = [
-    ...(assumed.length ? [`${assumed.map((item) => item.label).join("·")} 단가는 가이드라인에 없는 가정값입니다. 실제 견적으로 바꿔 다시 분석하세요.`] : []),
+    ...(assumed.length ? [`${assumed.map((item) => item.label).join("·")} 단가에는 추정값을 사용했습니다. 실제 견적으로 바꿔 다시 분석하세요.`] : []),
     ...result.provenance.warnings.filter((w) => !w.startsWith("개략 모듈 배치")).slice(0, 4),
     "인허가, 계통 접속 가능 용량, 구조·계류 안전성은 별도 확인이 필요합니다.",
   ];
@@ -103,6 +103,7 @@ export default function ReportBody({ run, appendix }: { run: Run; appendix: Reac
             ))}
           </tbody>
         </table>
+        <EquipmentSources equipment={equipment} dcKw={result.capacity_dc_kw} />
       </Section>
 
       <Section n={5} title="발전량이 예상보다 적다면">
