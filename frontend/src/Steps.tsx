@@ -21,6 +21,38 @@ import type { Result, Run } from "./types";
 
 // Validated categorical order (dataviz validator: all checks pass on white).
 export const series = ["#005596", "#00B9ED", "#FF9933"];
+
+export function EquipmentSources({ equipment, dcKw }: { equipment: Result["steps"]["equipment"]; dcKw: number }) {
+  const module = equipment.module_catalog;
+  const inverter = equipment.inverter_catalog;
+  const limits = equipment.inverter.string_limits;
+  if (!module?.catalog_updated && !inverter?.catalog_updated) return null;
+  const sources = [
+    { key: "module", spec: module, label: equipment.module.module_model },
+    { key: "inverter", spec: inverter, label: inverter?.model },
+  ];
+  return <div className="catalog-result">
+    <dl className="module-spec">
+      <div><dt>설비 정격 (STC)</dt><dd>DC {num(dcKw, 2)} kWp · AC {num(equipment.inverter.ac_capacity_kw, 2)} kW · DC/AC {num(dcKw / equipment.inverter.ac_capacity_kw, 2)}</dd></div>
+      {equipment.bnpi_capacity_kw != null && <div><dt>양면 조건 용량 (BNPI)</dt>
+        <dd>{num(equipment.bnpi_capacity_kw, 2)} kWp <small>카탈로그 참고값</small></dd></div>}
+      {limits && <div className="wide"><dt>대당 스트링 배치</dt>
+        <dd>최다 {limits.strings_on_busiest_unit}개 · 확인된 한도 {limits.strings_per_unit ?? "미확인"}
+          {limits.string_isc_hot_a != null && <> · 스트링 Isc {num(limits.string_isc_hot_a, 2)} A</>}
+          <small> · {limits.current_basis}</small>
+        </dd></div>}
+      {sources.map(({ key, spec, label }) => spec?.source_url && <div className="wide" key={key}>
+        <dt>{key === "module" ? "모듈 자료" : "인버터 자료"}</dt>
+        <dd><a href={spec.source_url} target="_blank" rel="noreferrer">{label}</a>
+          {spec.catalog_updated && <> · {spec.catalog_updated}</>}
+          {spec.availability && <> · {spec.availability}</>}
+          {spec.documents?.map((doc) => <span key={doc.url}> · <a href={doc.url} target="_blank" rel="noreferrer">{doc.label}</a></span>)}
+        </dd>
+      </div>)}
+    </dl>
+    {equipment.inverter.warnings?.map((warning) => <p className="inline-warning" key={warning}>{warning}</p>)}
+  </div>;
+}
 export const axis = { fill: "#6b7280", fontSize: 12 };
 export const tooltipStyle = {
   borderRadius: 8,
@@ -468,7 +500,11 @@ export function ReviewSteps({
         {equipment.electrical_source && <p className="hint">{equipment.electrical_source}</p>}
         {equipment.electrical_assumptions && Object.keys(equipment.electrical_assumptions).length > 0 &&
           <p className="inline-warning">미제공 모듈 제원의 계산 입력: {Object.entries(equipment.electrical_assumptions).map(([key, value]) => `${key}=${value}`).join(" · ")}</p>}
-        {equipment.inverter_catalog && <p className="hint">{equipment.inverter_catalog.model} · 계산용 효율 {num((equipment.inverter_efficiency ?? .96) * 100, 2)}% (유로효율 미확인 · 사용자 가정)</p>}
+        {equipment.inverter_catalog && <p className="hint">
+          {equipment.inverter_catalog.model} · 물리 모델 효율 {num((equipment.inverter_efficiency ?? .96) * 100, 2)}%
+          {" · "}{equipment.inverter_catalog.euro_efficiency_pct != null ? "카탈로그 유로효율" : "사용자 가정"}
+        </p>}
+        <EquipmentSources equipment={equipment} dcKw={result.capacity_dc_kw} />
         {equipment.strings.warnings.map((w, i) => (
           <p className="inline-warning" key={i}>
             {w}
