@@ -92,6 +92,59 @@ def test_station_and_capacity_preview_endpoints(client):
     assert bad.status_code == 422 and "site_area_m2" in bad.json()["detail"]
 
 
+def test_solarmarket_boundary_preview_matches_business_run(client, monkeypatch):
+    import pandas as pd
+
+    from app import calibration, kma, team_v8, weather
+    from app.engine.analysis import run_analysis
+    from app.schemas import CandidateCreate, defaults
+
+    index = pd.date_range("2024-01-01", "2025-01-01", inclusive="left", freq="h", tz="Asia/Seoul")
+    sun = (index.hour >= 10) & (index.hour <= 14)
+    frame = pd.DataFrame({"ghi": sun * 700., "dni": sun * 600., "dhi": sun * 100.,
+                          "temp_air": 30., "wind_speed": 2.}, index=index)
+    frame.attrs.update(interval_minutes=60, source="test weather")
+    monkeypatch.setattr(weather, "hourly", lambda *args: frame)
+    monkeypatch.setattr(calibration, "irradiance_correction", lambda *args: (None, {}))
+    monkeypatch.setattr(calibration, "apply", lambda *args, **kwargs: None)
+    monkeypatch.setattr(kma, "climate_check", lambda *args: None)
+    monkeypatch.setattr(team_v8, "forecast", lambda *args: None)
+
+    listing = client.get("/api/catalogs").json()
+    module = next(row for row in listing["modules"] if row.get("series") == "HiS-T640NJ-ES")
+    inverter = next(row for row in listing["inverters"] if row["model"] == "ASW125K-LT-KR")
+    assert (module["module_width_m"], module["module_height_m"], module["bnpi_power_w"]) == (1.134, 2.465, 706)
+    assert {link["label"] for link in module["documents"]} >= {"데이터시트", "KS 인증서"}
+    assert inverter["euro_efficiency_pct"] == 98.3
+
+    site = CandidateCreate(name="검토 부지", site_type="land", latitude=36.79, longitude=127.,
+                           geometry={"type": "Polygon", "coordinates": [[
+                               [127., 36.79], [127.0005, 36.79], [127.0005, 36.7905],
+                               [127., 36.7905], [127., 36.79]]]}).model_dump()
+    design = defaults("land")
+    design["equipment"].update(module_preset=module["id"], inverter_model=inverter["id"],
+                               energy_basis="physics", capacity_mode="area", area_use_pct=65)
+    design["costs"].update(module_unit_price=180000, inverter_unit_price=9000000)
+    response = client.post("/api/capacity-preview", json={
+        "latitude": site["latitude"], "longitude": site["longitude"], "site": site, "equipment": design["equipment"]})
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    result = run_analysis({"candidate": site, "design": design, "weather": {"years": [2024]}})
+    equipment = result["steps"]["equipment"]
+    assert equipment["module_count"] == preview["modules_used"] <= preview["requested_modules"]
+    assert equipment["inverter_efficiency"] == pytest.approx(.983)
+    assert equipment["bnpi_capacity_kw"] > result["capacity_dc_kw"] == preview["dc_kw"]
+    assert equipment["inverter"]["ac_capacity_kw"] == preview["inverter"]["ac_capacity_kw"]
+    limits = equipment["inverter"]["string_limits"]
+    assert limits["strings_on_busiest_unit"] <= limits["strings_per_unit"] == 20
+    assert limits["string_isc_hot_a"] > module["isc_a"]
+    costs = {row["key"]: row for row in result["steps"]["costs"]["items"]}
+    assert costs["module"]["amount"] == equipment["module_count"] * 180000
+    assert costs["inverter"]["amount"] == equipment["inverter"]["unit_count"] * 9000000
+    assert costs["inverter"]["source"] == costs["module"]["source"] == "사용자 견적"
+    assert result["annual_kwh"] > 0 and result["economics"]["first_year_revenue"] > 0
+
+
 def test_nearest_pyranometer_correction_by_coordinate(monkeypatch):
     from app import calibration, kma
 
