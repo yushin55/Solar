@@ -30,7 +30,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { api, date, download, num, prepareWeather, warmWeather } from "./api";
+import { api, date, download, num, prepareWeather, waitForRun, warmWeather } from "./api";
 import type {
   Candidate,
   Catalog,
@@ -56,7 +56,9 @@ import {
 } from "./mapData";
 import { GuidePanel } from "./Guide";
 import SupportChat from "./SupportChat";
+import type { ChatAnalysis } from "./ChatAttachment";
 import type { GuideKey } from "./Guide";
+import type { SearchLocation } from "./MapSearch";
 import { GLOSSARY } from "./Steps";
 import { basisLabel, energyBand } from "./energyBasis";
 import ReportBody from "./Report";
@@ -233,6 +235,9 @@ function Monthly({
 }
 
 export default function App() {
+  // Last visible step-1 map rectangle; the chatbot searches place names there.
+  const mapView = useRef<[number, number, number, number] | null>(null);
+  const pendingSite = useRef<{ site: WaterBody; siteType: SiteType; designId?: string } | null>(null);
   const [projects, setProjects] = useState<Project[]>([]),
     [workspace, setWorkspace] = useState<Workspace | null>(null),
     [catalog, setCatalog] = useState<Catalog | null>(null),
@@ -244,6 +249,7 @@ export default function App() {
     [page, setPage] = useState<Page>("review"),
     [step, setStep] = useState(1),
     [panel, setPanel] = useState<"guide" | "chat" | null>(null),
+    [mapGoTo, setMapGoTo] = useState<{ location: SearchLocation; key: number } | null>(null),
     [registered, setRegistered] = useState<string[]>([]),
     [compareQuery, setCompareQuery] = useState(""),
     [draft, setDraft] = useState<Design | null>(null),
@@ -258,6 +264,8 @@ export default function App() {
     [running, setRunning] = useState(false),
     [health, setHealth] = useState<Record<string, unknown>>({}),
     [projectMenu, setProjectMenu] = useState(false);
+  const selectedDesign = useRef(designId);
+  useEffect(() => { selectedDesign.current = designId; }, [designId]);
   const candidate =
     workspace?.candidates.find((c) => c.id === candidateId) || null;
   const design = workspace?.designs.find((d) => d.id === designId) || null;
@@ -437,33 +445,42 @@ export default function App() {
       setSaving(false);
     }
   }
-  async function analyze(all = false) {
+  /** `only` analyzes one design that may not be in `workspace` yet (chatbot document import). */
+  async function analyze(all = false, only?: { designId: string; candidateId: string }, chat?: ChatAnalysis) {
     setRunning(true);
     setError("");
     try {
-      if (dirty && draft) await saveDesignStrict();
-      const ids = all ? workspace?.designs.map((d) => d.id) || [] : [designId];
+      if (!only && dirty && draft) await saveDesignStrict();
+      const ids = only ? [only.designId] : all ? workspace?.designs.map((d) => d.id) || [] : [designId];
       const sites = new Set(
-        ids
+        only ? [only.candidateId] : ids
           .map((id) => workspace?.designs.find((d) => d.id === id)?.candidate_id)
           .filter((id): id is string => Boolean(id)),
       );
+      chat?.onProgress("후보지의 기상자료를 준비하고 있습니다.");
       for (const site of sites)
-        await prepareWeather(site, (s) =>
-          setNotice(
-            `기상자료 준비 중 ${s.ready_years}/${s.total_years}년 · 새 후보지는 Open-Meteo 무료 한도로 몇 분 걸릴 수 있어요`,
-          ),
-        );
-      for (const id of ids) await mutate(`/designs/${id}/runs`);
+        await prepareWeather(site, (s) => {
+          const progress = `기상자료 준비 중 ${s.ready_years}/${s.total_years}년 · 새 후보지는 몇 분 걸릴 수 있어요`;
+          setNotice(progress);
+          chat?.onProgress(progress);
+        }, undefined, chat?.signal);
+      chat?.signal.throwIfAborted();
+      chat?.onProgress("발전량과 사업성을 계산하고 있습니다.");
+      const runs = [];
+      for (const id of ids) runs.push(await api<Pick<Run, "id">>(`/designs/${id}/runs`, { method: "POST", signal: chat?.signal }));
+      chat?.signal.throwIfAborted();
       setHistoryId("");
-      await refreshWorkspace(projectId);
+      if (!chat) await refreshWorkspace(projectId);
       setNotice(
         all
           ? "전체 대안의 분석을 시작했습니다."
           : "발전량과 사업성 분석을 시작했습니다.",
       );
+      return runs;
     } catch (e) {
+      if (chat) throw e;
       handleError(e);
+      return [];
     } finally {
       setRunning(false);
     }
@@ -599,6 +616,7 @@ export default function App() {
       setHistoryId("");
       setStep(2);
       window.scrollTo({ top: 0, behavior: "smooth" });
+      return { candidateId: c.id, designId: d.id };
     } catch (error) {
       // Reuse any records saved before a partial failure.
       await refreshWorkspace(projectId).catch(handleError);
@@ -975,7 +993,8 @@ export default function App() {
   return (
     // The map-first layout (icon sidebar, no page header) is chosen by page, not by the map
     // being on screen, so it does not flash the old wide layout while the workspace loads.
-    <div className={"app" + (panel ? " guide-open" : "") + (page === "review" && step === 1 ? " climate-layout" : "")}>
+    <div className={"app" + (panel ? " guide-open" : "") + (page === "review" && step === 1 ? " climate-layout" : "") +
+      (page === "review" && step === 2 ? " design-layout" : "")}>
       <aside className="sidebar">
         <a
           className="brand"
@@ -1184,7 +1203,7 @@ export default function App() {
                 onAddDesign={() => void addDesign()}
                 onDuplicateDesign={() => void duplicateDesign()}
                 onSaveDesign={() => void saveDesign()}
-                onAnalyze={() => analyze()}
+                onAnalyze={async () => { await analyze(); }}
                 onRegister={registerDesign}
                 onOpenCompare={() => setPage("compare")}
                 onOpenReport={() => setPage("report")}
@@ -1215,6 +1234,10 @@ export default function App() {
                           preparingSite={saving}
                           onPoint={onPoint}
                           pickedPoint={pickedPoint}
+                          goTo={mapGoTo}
+                          onGoToDone={() => setMapGoTo(null)}
+                          onViewChange={(view) => { mapView.current = view; }}
+                          onPendingSite={(pending) => { pendingSite.current = pending; }}
                         />
                       </Suspense>
                       <p className="hint">
@@ -1419,23 +1442,52 @@ export default function App() {
         />
       )}
       <SupportChat open={panel === "chat"} screen={guideKey} title={guideTitle} onClose={() => setPanel(null)}
+        getView={() => mapView.current}
+        onPlace={location => {
+          if (!workspace || workspace.project.id !== projectId)
+            return "프로젝트를 선택하거나 새 프로젝트를 만든 뒤 지도에서 찾을 수 있습니다.";
+          if (saving) return "저장이 끝난 뒤 다시 시도하세요.";
+          setPage("review");
+          setStep(1);
+          setMapGoTo({ location, key: Date.now() });
+          return null;
+        }}
         target={{
           projectId: workspace?.project.id === projectId ? projectId : "", candidateId, designId,
           loading: loading || (!!projectId && workspace?.project.id !== projectId),
+          ensureSite: async () => {
+            // A site picked on the map (e.g. found by the chatbot) is saved first, as ‘다음’ would.
+            const pending = pendingSite.current;
+            if (pending) return prepareMappedSite(pending.site, pending.siteType, pending.designId);
+            return candidateId ? { candidateId, designId } : null;
+          },
           beforeApply: async () => {
             if (!dirty) return;
             if (!window.confirm("현재 설계의 수정 내용을 저장한 뒤 파일 조건을 적용할까요?"))
               throw new Error("파일 적용을 보류했습니다.");
             await saveDesignStrict();
           },
-          onApplied: (site, alternative) => {
+          onApplied: async (site, alternative, analysis) => {
             setWorkspace(current => {
               if (!current || current.project.id !== site.project_id) return current;
               return { ...current, candidates: [...current.candidates.filter(c => c.id !== site.id), site],
                 designs: [...current.designs.filter(d => d.id !== alternative.id), alternative] };
             });
+            selectedDesign.current = alternative.id;
             setCandidateId(site.id); setDesignId(alternative.id); setActiveRun(null);
             setHistoryId(""); setPage("review"); setStep(2);
+            if (!analysis) return;
+            const [started] = await analyze(false, { designId: alternative.id, candidateId: site.id }, analysis);
+            const run = await waitForRun(started.id, analysis.signal);
+            analysis.signal.throwIfAborted();
+            setWorkspace(current => current?.project.id === run.project_id
+              ? { ...current, runs: [...current.runs.filter(item => item.id !== run.id), run] } : current);
+            if (run.status === "completed" && selectedDesign.current === run.design_id) {
+              setActiveRun(run);
+              setHistoryId(run.id);
+              setStep(6);
+            }
+            return run;
           },
         }} />
       {modal && (
