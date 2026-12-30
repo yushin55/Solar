@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import type { AngleRow, CapacityPlan, Candidate, Catalog, CatalogInverter, Design, Settings } from "./types";
+import { ImageOff, PanelsTopLeft, Zap } from "lucide-react";
+import type { AngleRow, CapacityPlan, Candidate, Catalog, CatalogInverter, CatalogModule, Design, Settings } from "./types";
 import { SITE_TYPE_OPTIONS } from "./types";
 import { api, num } from "./api";
 export type FieldDef = {
@@ -86,20 +87,20 @@ const layoutFields: FieldDef[] = [
     source: "표 3-12",
   },
 ];
+const energyBasisField: FieldDef = {
+  key: "energy_basis",
+  label: "발전량 모델",
+  options: [
+    ["v8", "팀 v8 예측식"],
+    ["team", "팀 실측 보정식 v1"],
+    ["calibrated", "운영실적 보정"],
+    ["physics", "물리 모델 (pvlib)"],
+  ],
+};
 const electricalFields: FieldDef[] = [
   { key: "vmp_v", label: "모듈 최대전압 Vmp", unit: "V", step: 0.01, source: "표 3-13" },
   { key: "voc_v", label: "모듈 개방전압 Voc", unit: "V", step: 0.01, source: "표 3-13" },
   { key: "voltage_temp_coeff_pct", label: "전압 온도계수", unit: "%/°C", step: 0.01 },
-  {
-    key: "energy_basis",
-    label: "사업성에 쓸 발전량",
-    options: [
-      ["v8", "팀 v8 예측식 (각도·강수·흐린 날 보정, 기상청 관측)"],
-      ["team", "팀 실측 보정식 v1 (일사량·기온·강수 보정)"],
-      ["calibrated", "운영실적 보정값 (장소 분리 검증 모델)"],
-      ["physics", "물리 모델 단독 (pvlib)"],
-    ],
-  },
   { key: "system_loss_pct", label: "시스템 손실률 · 물리 모델", unit: "%", step: 0.1 },
   { key: "inverter_efficiency", label: "인버터 효율 · 물리 모델", unit: "0–1", step: 0.01 },
   { key: "gamma_pdc", label: "출력 온도계수 · 물리 모델", unit: "/°C", step: 0.0001 },
@@ -119,7 +120,7 @@ const notFloating = (v: Settings) =>
 const costs: FieldDef[] = [
   { key: "module_unit_price", label: "모듈 견적 단가 (0 = 카탈로그 가정)", unit: "원/장", source: "견적", required: false },
   { key: "inverter_unit_price", label: "인버터 견적 단가 (0 = 환산 단가)", unit: "원/대", source: "견적", required: false,
-    show: (v) => v.inverter_model === "dass_dsp_33125kshk_nj1" },
+    show: (v) => Boolean(v.inverter_model && v.inverter_model !== "guideline") },
   { key: "float_per_kw", label: "부유체", unit: "원/kW", source: "견적 가정", disabled: notFloating },
   { key: "mooring_per_kw", label: "계류장치", unit: "원/kW", source: "견적 가정", disabled: notFloating },
   {
@@ -281,6 +282,7 @@ export function estimateAngle(rows: AngleRow[], tilt: number, azimuth: number) {
 export type Tab = "angles" | "equipment" | "costs" | "finance";
 type Modules = Catalog["modules"];
 export type DesignContext = {
+  solarmarket?: Catalog["solarmarket"];
   candidate?: Candidate | null;
   modules?: Modules;
   inverters?: CatalogInverter[];
@@ -291,103 +293,159 @@ export type DesignContext = {
   requiredPrice?: number | null;
 };
 
-const MODE_OPTIONS: [string, string, string][] = [
-  ["site_area", "부지 면적 입력", "부지 면적과 모듈을 고르면 설치 가능한 모듈 수와 총 설비용량을 계산합니다."],
-  ["capacity", "총 설비용량 입력", "원하는 총 설비용량과 모듈을 고르면 필요한 모듈 수와 실제 설치용량을 계산합니다."],
-  ["count", "모듈 수량 직접 입력", "기존 설비 재현처럼 모듈 수를 알고 있을 때 씁니다."],
+const MODE_OPTIONS: [string, string][] = [
+  ["site_area", "부지 면적 입력"],
+  ["capacity", "목표 설비용량 입력"],
+  ["count", "모듈 수량 입력"],
 ];
 
 function CapacityPreview({ design, candidate }: { design: Design; candidate?: Candidate | null }) {
-  const [plan, setPlan] = useState<CapacityPlan | null>(null);
-  const [error, setError] = useState("");
-  const eq = design.equipment;
-  const key = JSON.stringify(eq);
+  const [preview, setPreview] = useState<{ request: string; plan?: CapacityPlan; error?: string } | null>(null);
+  const request = candidate ? JSON.stringify({
+    latitude: candidate.latitude, longitude: candidate.longitude, equipment: design.equipment, site: candidate,
+  }) : "";
   useEffect(() => {
-    if (!candidate) return;
+    if (!request) return;
     let live = true;
     const t = setTimeout(() => {
-      api<CapacityPlan>("/capacity-preview", {
-        method: "POST",
-        body: JSON.stringify({ latitude: candidate.latitude, longitude: candidate.longitude, equipment: eq }),
-      })
-        .then((p) => {
-          if (!live) return;
-          setPlan(p);
-          setError("");
-        })
-        .catch((e: Error) => {
-          if (!live) return;
-          setPlan(null);
-          setError(e.message);
-        });
+      api<CapacityPlan>("/capacity-preview", { method: "POST", body: request })
+        .then((plan) => { if (live) setPreview({ request, plan }); })
+        .catch((error: Error) => { if (live) setPreview({ request, error: error.message }); });
     }, 350);
     return () => {
       live = false;
       clearTimeout(t);
     };
-  }, [key, candidate?.latitude, candidate?.longitude]);
+  }, [request]);
   if (!candidate) return null;
-  if (error) return <div className="capacity-preview error">{error}</div>;
-  if (!plan) return <div className="capacity-preview muted">계산 중…</div>;
+  const current = preview?.request === request ? preview : null;
+  if (current?.error) return <div className="capacity-preview error" role="status">{current.error}</div>;
+  if (!current?.plan) return <div className="capacity-preview muted" role="status">설비용량 계산 중…</div>;
+  const { plan } = current;
+  const dc = plan.dc_kw ?? plan.requested_dc_kw;
+  const used = plan.modules_used ?? plan.requested_modules;
   const adjusted = plan.modules_used != null && plan.modules_used !== plan.requested_modules;
+  const flags = [...new Set([...(plan.string_warnings ?? []), ...(plan.inverter?.warnings ?? [])])];
   return (
     <div className="capacity-preview" aria-live="polite">
       <div className="capacity-main">
         <div>
-          <span>{plan.mode === "capacity" ? "필요한 모듈 수" : "설치 가능한 모듈 수"}</span>
-          <strong>
-            {num(plan.requested_modules, 0)}
-            <small>장</small>
-          </strong>
+          <span>설치 모듈</span>
+          <strong>{num(used)}<small>장</small></strong>
         </div>
         <div>
-          <span>{plan.mode === "capacity" ? "실제 설치용량 (모듈용량 × 모듈 수)" : "총 설비용량"}</span>
-          <strong>
-            {num(plan.requested_dc_kw, 1)}
-            <small>kW</small>
-          </strong>
+          <span>DC 용량</span>
+          <strong>{num(dc, 1)}<small>kWp</small></strong>
         </div>
+        {plan.inverter && <div>
+          <span>AC 정격</span>
+          <strong>{num(plan.inverter.ac_capacity_kw, 1)}<small>kW</small></strong>
+        </div>}
       </div>
-      {adjusted && (
-        <p className="hint">
-          인버터 직렬 구성(표 3-13)에 맞추면 {num(plan.modules_used!, 0)}장 · {num(plan.dc_kw!, 1)} kW로 계산됩니다.
-        </p>
-      )}
-      <dl className="assumption-mini">
-        <div>
-          <dt>모듈 1장 기준</dt>
-          <dd>
-            {num(plan.module_power_w, 0)} W · 점유면적 {num(plan.module_footprint_m2, 2)} m²
-          </dd>
-        </div>
-        <div>
-          <dt>배치 간격 (가정)</dt>
-          <dd>
-            어레이 행 피치 {num(plan.row_pitch_m, 2)} m (행간 이격 {num(plan.row_gap_m, 2)} m · {plan.array_rows}단)
-            {plan.tilt != null && <> · 경사 {num(plan.tilt, 0)}°</>}
-          </dd>
-        </div>
-        {plan.mode === "site_area" && (
-          <>
-            <div>
-              <dt>여유 면적 (가정)</dt>
-              <dd>
-                {num(plan.reserve_pct!, 0)}% 제외 → 배치 가능 {num(plan.usable_area_m2!, 0)} m² / 부지{" "}
-                {num(plan.site_area_m2!, 0)} m²
-              </dd>
-            </div>
-            <div>
-              <dt>지면 점유율</dt>
-              <dd>모듈 면적 ÷ 부지 면적 = {num(plan.ground_coverage_pct!, 1)}%</dd>
-            </div>
-          </>
-        )}
-      </dl>
-      <p className="hint">
-        {plan.pitch_basis}. 여유 면적은 통로·유지보수 공간·외곽 이격을 묶은 초기 데모 가정값이며, 실제 배치 설계로 바꿔야 합니다.
-      </p>
+      {plan.inverter && <p className="hint capacity-inverter-summary">
+        인버터 {num(plan.inverter.units.reduce((total, unit) => total + unit.count, 0))}대
+        {" · "}DC/AC {num(dc / plan.inverter.ac_capacity_kw, 2)}
+        {plan.inverter.string_limits?.strings_per_unit != null && <> · 대당 최대 {plan.inverter.string_limits.strings_per_unit}스트링</>}
+      </p>}
+      <details className="capacity-notes">
+        <summary>산정 근거{flags.length > 0 && <span className="capacity-flags">검토 {flags.length}건</span>}</summary>
+        {adjusted && <p className="hint">입력 {num(plan.requested_modules)}장을 스트링 구성에 맞춰 {num(used)}장으로 조정했습니다.</p>}
+        {flags.length > 0 && <ul className="capacity-warnings">{flags.map((flag) => <li key={flag}>{flag}</li>)}</ul>}
+        <dl className="assumption-mini">
+          <div>
+            <dt>모듈 1장 기준</dt>
+            <dd>
+              {num(plan.module_power_w, 0)} W · 점유면적 {num(plan.module_footprint_m2, 2)} m²
+            </dd>
+          </div>
+          <div>
+            <dt>배치 간격 (가정)</dt>
+            <dd>
+              어레이 행 피치 {num(plan.row_pitch_m, 2)} m (행간 이격 {num(plan.row_gap_m, 2)} m · {plan.array_rows}단)
+              {plan.tilt != null && <> · 경사 {num(plan.tilt, 0)}°</>}
+            </dd>
+          </div>
+          {plan.mode === "site_area" && (
+            <>
+              <div>
+                <dt>여유 면적 (가정)</dt>
+                <dd>
+                  {num(plan.reserve_pct!, 0)}% 제외 → 배치 가능 {num(plan.usable_area_m2!, 0)} m² / 부지{" "}
+                  {num(plan.site_area_m2!, 0)} m²
+                </dd>
+              </div>
+              <div>
+                <dt>지면 점유율</dt>
+                <dd>모듈 면적 ÷ 부지 면적 = {num(plan.ground_coverage_pct!, 1)}%</dd>
+              </div>
+            </>
+          )}
+        </dl>
+        <p className="hint">{plan.pitch_basis}</p>
+      </details>
     </div>
   );
+}
+
+function catalogOptions<T extends { id: string; catalog_updated?: string; manufacturer?: string; availability?: string }>(
+  items: T[], label: (item: T) => string,
+) {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const group = item.catalog_updated ? item.manufacturer ?? "쏠라마켓" : "기존 카탈로그";
+    const entries = groups.get(group) ?? [];
+    entries.push(item);
+    groups.set(group, entries);
+  }
+  return Array.from(groups, ([group, entries]) => (
+    <optgroup key={group} label={group}>
+      {entries.map((item) => <option key={item.id} value={item.id}>
+        {label(item)}{item.availability && item.availability !== "판매 중" ? ` · ${item.availability}` : ""}
+      </option>)}
+    </optgroup>
+  ));
+}
+
+function CatalogFiles({ item }: { item: CatalogModule | CatalogInverter }) {
+  const records = [...(item.documents ?? [])];
+  if (item.catalog_updated && item.source_url) {
+    records.push({ label: "전체 자료", url: item.source_url + "#docs" });
+  }
+  if ("manufacturer_datasheet" in item && item.manufacturer_datasheet) {
+    records.push({ label: "제조사 데이터시트", url: item.manufacturer_datasheet });
+  }
+  if (!records.length) return null;
+  return <div className="wide">
+    <dt>제품 자료</dt>
+    <dd>
+      {records.map((record, index) => <span key={record.url}>
+        {index > 0 && " · "}<a href={record.url} target="_blank" rel="noreferrer">{record.label}</a>
+      </span>)}
+    </dd>
+  </div>;
+}
+
+function EquipmentPhoto({ item, kind }: { item: CatalogModule | CatalogInverter; kind: "module" | "inverter" }) {
+  const [failed, setFailed] = useState("");
+  const image = item.image;
+  const Icon = kind === "module" ? PanelsTopLeft : Zap;
+  if (!image || failed === image.url) return <div className="equipment-photo equipment-photo-placeholder">
+    {image ? <ImageOff size={25} aria-hidden="true" /> : <Icon size={25} aria-hidden="true" />}
+    <small>{image ? "사진을 불러올 수 없음" : "등록된 사진 없음"}</small>
+  </div>;
+  return <figure className="equipment-photo">
+    <a href={image.url} target="_blank" rel="noreferrer" aria-label={`${image.label} 사진 크게 보기`}>
+      <img
+        src={image.url}
+        alt={`${image.label} ${image.representative ? "대표 사진" : "제품 사진"}`}
+        width={128}
+        height={104}
+        decoding="async"
+        onError={() => setFailed(image.url)}
+      />
+    </a>
+    {image.representative && <figcaption>시리즈 대표 사진</figcaption>}
+  </figure>;
 }
 
 function ModulePicker({
@@ -421,89 +479,108 @@ function ModulePicker({
     });
   };
   return (
-    <div className="module-picker">
+    <section className="equipment-card" aria-label="모듈 카드">
       <label className="field full">
-        <span>
-          모듈 (카탈로그)<em className="field-source">제조사 자료</em>
-        </span>
+        <span>태양광 모듈</span>
         <select aria-label="모듈" value={String(eq.module_preset)} onChange={(e) => pick(e.target.value)}>
-          {modules.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.manufacturer && !m.manufacturer.startsWith("가이드라인") ? `${m.manufacturer} · ` : "가이드라인 · "}
-              {m.label} · {m.module_power_w} W
-            </option>
-          ))}
+          {catalogOptions(modules, (m) => `${m.label} · ${m.module_power_w} W`)}
           <option value="custom">직접 입력 (다른 제조사 카탈로그)</option>
         </select>
       </label>
       {preset ? (
-        <dl className="module-spec">
-          <div>
-            <dt>제조사</dt>
-            <dd>{preset.manufacturer}</dd>
+        <>
+          <div className="equipment-card-preview">
+            <EquipmentPhoto item={preset} kind="module" />
+            <div className="equipment-card-kpis">
+              <span className="equipment-brand">{preset.manufacturer}</span>
+              <span className="equipment-model">{preset.series ?? preset.label}</span>
+              <strong>{num(preset.module_power_w)} W</strong>
+              <small>{num(preset.module_width_m * 1000)} × {num(preset.module_height_m * 1000)} mm</small>
+              {preset.availability && preset.availability !== "판매 중" && <small className="equipment-status">{preset.availability}</small>}
+              {preset.discontinued && <small className="equipment-status">단종</small>}
+            </div>
           </div>
-          <div>
-            <dt>모델명</dt>
-            <dd>{preset.label}</dd>
-          </div>
-          <div>
-            <dt>정격출력</dt>
-            <dd>{preset.module_power_w} W</dd>
-          </div>
-          <div>
-            <dt>크기 (가로×세로)</dt>
-            <dd>
-              {num(preset.module_width_m * 1000, 0)} × {num(preset.module_height_m * 1000, 0)} mm
-              {preset.thickness_mm != null && <> · 두께 {preset.thickness_mm} mm</>}
-            </dd>
-          </div>
-          {preset.vmp_v != null && preset.voc_v != null && <div>
-            <dt>Vmp / Voc (STC)</dt>
-            <dd>{preset.vmp_v} V / {preset.voc_v} V{preset.imp_a != null && preset.isc_a != null && <> · Imp {preset.imp_a} A / Isc {preset.isc_a} A</>}</dd>
-          </div>}
-          {preset.voltage_temp_coeff_pct != null && <div>
-            <dt>온도계수</dt>
-            <dd>
-              Voc {num(preset.voltage_temp_coeff_pct, 3)} %/°C
-              {preset.gamma_pdc != null && <> · Pmax {num(preset.gamma_pdc * 100, 3)} %/°C</>}
-              {preset.vmp_temp_coeff_pct != null && <> · Vmp {num(preset.vmp_temp_coeff_pct, 2)} %/°C{preset.vmp_temp_coeff_estimated ? " (추정)" : ""}</>}
-            </dd>
-          </div>}
-          {preset.efficiency_pct != null && <div><dt>모듈 효율</dt><dd>{preset.efficiency_pct}%</dd></div>}
-          {preset.weight_kg != null && <div><dt>무게</dt><dd>{preset.weight_kg} kg</dd></div>}
-          {preset.front_load_pa != null && <div>
-            <dt>허용하중</dt>
-            <dd>전면(설하중) {num(preset.front_load_pa, 0)} Pa · 후면(풍하중) {preset.rear_load_pa != null ? `${num(preset.rear_load_pa, 0)} Pa` : "미표기"}</dd>
-          </div>}
-          {preset.max_system_voltage_v != null && <div>
-            <dt>최대 시스템 전압</dt>
-            <dd>{num(preset.max_system_voltage_v, 0)} V{preset.max_series_fuse_a != null && <> · 직렬 퓨즈 {preset.max_series_fuse_a} A</>}</dd>
-          </div>}
-          {preset.bifaciality_pct != null && <div className="wide"><dt>양면성 계수</dt><dd>{preset.bifaciality_pct}% <small>({preset.bifaciality_note})</small></dd></div>}
-          {preset.floating && <div className="wide">
-            <dt>수상 적용성</dt>
-            <dd>{{ suitable: "수상 적용 가능(제조사 표기)", unsuitable: "수상 적용 불가 · 지상·지붕용", unconfirmed: "수상은 제조사 확인 필요" }[preset.floating]}
-              {preset.floating_note && <small> — {preset.floating_note}</small>}</dd>
-          </div>}
-          <div>
-            <dt>단가</dt>
-            <dd>
-              {num(preset.module_price, 0)}원/장 <small>({preset.price_source})</small>
-            </dd>
-          </div>
-          <div className="wide">
-            <dt>자료 출처</dt>
-            <dd>
-              {preset.source_url ? (
-                <a href={preset.source_url} target="_blank" rel="noopener noreferrer">
-                  {preset.source}
-                </a>
-              ) : (
-                preset.source
-              )}
-            </dd>
-          </div>
-        </dl>
+          <details className="equipment-card-details">
+            <summary>모듈 사양·자료</summary>
+              <dl className="module-spec">
+                <div>
+                  <dt>모델명</dt>
+                  <dd>{preset.label}</dd>
+                </div>
+                <div>
+                  <dt>크기 (가로×세로)</dt>
+                  <dd>
+                    {num(preset.module_width_m * 1000, 0)} × {num(preset.module_height_m * 1000, 0)} mm
+                    {preset.thickness_mm != null && <> · 두께 {preset.thickness_mm} mm</>}
+                  </dd>
+                </div>
+                {preset.vmp_v != null && preset.voc_v != null && <div>
+                  <dt>Vmp / Voc (STC)</dt>
+                  <dd>{preset.vmp_v} V / {preset.voc_v} V{preset.imp_a != null && preset.isc_a != null && <> · Imp {preset.imp_a} A / Isc {preset.isc_a} A</>}</dd>
+                </div>}
+                {preset.voltage_temp_coeff_pct != null && <div>
+                  <dt>온도계수</dt>
+                  <dd>
+                    Voc {num(preset.voltage_temp_coeff_pct, 3)} %/°C
+                    {preset.gamma_pdc != null && <> · Pmax {num(preset.gamma_pdc * 100, 3)} %/°C</>}
+                    {preset.vmp_temp_coeff_pct != null && <> · Vmp {num(preset.vmp_temp_coeff_pct, 2)} %/°C{preset.vmp_temp_coeff_estimated ? " (추정)" : ""}</>}
+                  </dd>
+                </div>}
+                {preset.efficiency_pct != null && <div><dt>모듈 효율</dt><dd>{preset.efficiency_pct}%</dd></div>}
+                {preset.weight_kg != null && <div><dt>무게</dt><dd>{preset.weight_kg} kg</dd></div>}
+                {preset.front_load_pa != null && <div>
+                  <dt>허용하중</dt>
+                  <dd>전면(설하중) {num(preset.front_load_pa, 0)} Pa · 후면(풍하중) {preset.rear_load_pa != null ? `${num(preset.rear_load_pa, 0)} Pa` : "미표기"}</dd>
+                </div>}
+                {preset.max_system_voltage_v != null && <div>
+                  <dt>최대 시스템 전압</dt>
+                  <dd>{num(preset.max_system_voltage_v, 0)} V{preset.max_series_fuse_a != null && <> · 직렬 퓨즈 {preset.max_series_fuse_a} A</>}</dd>
+                </div>}
+                {preset.bifaciality_pct != null && <div className="wide"><dt>양면성 계수</dt><dd>{preset.bifaciality_pct}% <small>({preset.bifaciality_note})</small></dd></div>}
+                {preset.bnpi_power_w != null && <div className="wide"><dt>양면 조건 출력 (BNPI)</dt>
+                  <dd>{num(preset.bnpi_power_w, 1)} W <small>{preset.bnpi_basis}</small></dd></div>}
+                {preset.availability && <div><dt>공급 상태</dt><dd>{preset.availability}</dd></div>}
+                {preset.carbon_grade && <div><dt>카탈로그 탄소 등급</dt><dd>{preset.carbon_grade}</dd></div>}
+                {preset.catalog_use && <div><dt>카탈로그 용도</dt><dd>{preset.catalog_use}</dd></div>}
+                {preset.warranty && <div><dt>제품 / 출력 보증</dt><dd>{preset.warranty} / {preset.performance_warranty ?? "미확인"}</dd></div>}
+                {preset.warranty_terms && <div className="wide"><dt>출력 보증 조건</dt><dd>{preset.warranty_terms}</dd></div>}
+                {preset.load_rating && <div className="wide"><dt>카탈로그 하중</dt><dd>{preset.load_rating}</dd></div>}
+                {preset.floating && <div className="wide">
+                  <dt>수상 적용성</dt>
+                  <dd>{{ suitable: "수상 적용 가능(제조사 표기)", unsuitable: "수상 적용 불가 · 지상·지붕용", unconfirmed: "수상은 제조사 확인 필요" }[preset.floating]}
+                    {preset.floating_note && <small> — {preset.floating_note}</small>}</dd>
+                </div>}
+                <div>
+                  <dt>단가</dt>
+                  <dd>
+                    {num(preset.module_price, 0)}원/장 <small>{preset.price_source ?? preset.price_basis}</small>
+                  </dd>
+                </div>
+                <div className="wide">
+                  <dt>자료 출처</dt>
+                  <dd>
+                    {preset.source_url ? (
+                      <a href={preset.source_url} target="_blank" rel="noopener noreferrer">
+                        {preset.source}
+                      </a>
+                    ) : (
+                      preset.source
+                    )}
+                  </dd>
+                </div>
+                <CatalogFiles item={preset} />
+              </dl>
+            {preset?.discontinued && <p className="inline-warning">단종 모델: {preset.discontinued}</p>}
+            {Boolean(preset?.estimated_temperature_coefficients?.length) && <p className="inline-warning">
+              온도계수 {preset?.estimated_temperature_coefficients?.join(", ")}는 쏠라마켓 추정값입니다.
+            </p>}
+            {preset?.warnings?.filter((w) => !preset.discontinued || !w.startsWith("단종")).map((w) => <p className="inline-warning" key={w}>{w}</p>)}
+            {preset?.missing_electrical?.length ? <>
+              <p className="inline-warning">Vmp·Voc·전압 온도계수{preset.gamma_pdc == null ? "·출력 온도계수" : ""} 미제공: 아래 고급 입력의 값은 계산 가정입니다. 이 제품의 확인된 제원과 구분해 수정하세요. 무게·허용하중·수상 적용성도 미확인입니다.</p>
+              {preset.gamma_pdc != null && <p className="hint">제공된 출력 온도계수: {num(preset.gamma_pdc * 100, 3)} %/°C</p>}
+            </> : null}
+          </details>
+        </>
       ) : (
         <Fields
           fields={customModuleFields}
@@ -511,13 +588,7 @@ function ModulePicker({
           onChange={(k, v) => onChange({ ...eq, [k]: v })}
         />
       )}
-      {preset?.discontinued && <p className="inline-warning">단종 모델: {preset.discontinued}</p>}
-      {preset?.warnings?.filter((w) => !preset.discontinued || !w.startsWith("단종")).map((w) => <p className="inline-warning" key={w}>{w}</p>)}
-      {preset?.missing_electrical?.length ? <>
-        <p className="inline-warning">Vmp·Voc·전압 온도계수{preset.gamma_pdc == null ? "·출력 온도계수" : ""} 미제공: 아래 고급 입력의 값은 계산 가정입니다. 이 제품의 확인된 제원과 구분해 수정하세요. 무게·허용하중·수상 적용성도 미확인입니다.</p>
-        {preset.gamma_pdc != null && <p className="hint">제공된 출력 온도계수: {num(preset.gamma_pdc * 100, 3)} %/°C</p>}
-      </> : null}
-    </div>
+    </section>
   );
 }
 
@@ -525,40 +596,67 @@ function InverterPicker({ equipment, inverters, onChange }: {
   equipment: Settings; inverters: CatalogInverter[]; onChange: (equipment: Settings) => void;
 }) {
   const selected = inverters.find((i) => i.id === equipment.inverter_model);
-  return <div className="module-picker">
+  return <section className="equipment-card" aria-label="인버터 카드">
     <label className="field full"><span>인버터 기종</span>
       <select aria-label="인버터 기종" value={String(equipment.inverter_model || "guideline")}
         onChange={(e) => onChange({ ...equipment, inverter_model: e.target.value })}>
         <option value="guideline">가이드라인 100·500·1,000 kW 조합</option>
-        {inverters.map((i) => <option key={i.id} value={i.id}>{i.manufacturer} · {i.model} · {i.kw} kW</option>)}
+        {catalogOptions(inverters, (i) => `${i.model} · ${i.kw} kW`)}
       </select>
     </label>
-    {selected && <>
-      <dl className="module-spec">
-        <div><dt>정격 출력</dt><dd>{selected.rating || `${selected.kw} kW`}</dd></div>
-        <div><dt>MPPT / DC 입력</dt><dd>{selected.mppt} / {selected.channels}채널 · 외부 접속반 필요</dd></div>
-        <div><dt>최대 / 유로효율</dt><dd>{selected.max_efficiency_pct}% {selected.max_efficiency_qualifier} / {selected.euro_efficiency_pct != null ? `${selected.euro_efficiency_pct}%` : "유로효율 미확인"}</dd></div>
-        {selected.power_factor != null && <div><dt>역률</dt><dd>{selected.power_factor} 이상 (보수값)</dd></div>}
-        <div><dt>인증서 효율</dt><dd>{selected.certified_efficiency_pct}% (유로효율로 사용 안 함)</dd></div>
-        <div><dt>최대 DC 전압</dt><dd>{num(selected.max_dc_voltage_v)} V</dd></div>
-        <div><dt>MPPT 동작 / 정격출력</dt><dd>{selected.mppt_min_v}~{selected.mppt_max_v} V / {selected.full_power_mppt_min_v}~{selected.mppt_max_v} V</dd></div>
-        <div><dt>기동 / 정격 DC 전압</dt><dd>{selected.startup_voltage_v} / {selected.nominal_dc_voltage_v} V</dd></div>
-        <div><dt>최대 입력 / 단락전류</dt><dd>{selected.max_input_current_a} / {selected.max_short_circuit_current_a} A (MPPT당)</dd></div>
-        <div><dt>최대 DC 입력전력</dt><dd>{num(selected.max_dc_input_power_w)} W · 허용 어레이 kWp 미확인{selected.recommended_max_pv_kwp ? ` (확인 전 대당 ${selected.recommended_max_pv_kwp} kWp 이하 권장)` : ""}</dd></div>
-        {selected.voc_limit_at_10c_v != null && <div><dt>직렬 개방전압 규칙</dt><dd>10 °C 이상에서 {num(selected.voc_limit_at_10c_v)} V 이하 (매뉴얼 p.29)</dd></div>}
-        {selected.input_breaker_a != null && <div><dt>입력 / 출력 차단용량</dt><dd>{selected.input_breaker_a} A / {selected.output_breaker_a} A</dd></div>}
-        {selected.protection && <div><dt>보호등급 · 사용온도</dt><dd>{selected.protection}{selected.operating_temp_c && ` · ${selected.operating_temp_c} °C`}</dd></div>}
-        {selected.warranty && <div><dt>품질보증</dt><dd>{selected.warranty}</dd></div>}
-        {selected.ks_certificate && <div className="wide"><dt>KS 인증</dt><dd>{selected.ks_certificate}</dd></div>}
-        <div><dt>최대 AC 전류</dt><dd>{selected.max_ac_current_a} A</dd></div>
-        <div><dt>크기 / 무게</dt><dd>{selected.size_mm} mm / {selected.weight_kg} kg</dd></div>
-        <div><dt>단가 (가정)</dt><dd>{num(selected.unit_cost)}원/대</dd></div>
-        <div className="wide"><dt>출처</dt><dd>{selected.source}</dd></div>
-      </dl>
-      <p className="hint">유로효율이 없어 고급 입력의 계산용 효율을 사용합니다. 초기 96%는 가정이며 인증서 97.61%와 다릅니다. {selected.price_basis}</p>
-      {selected.warnings?.map((warning) => <p className="inline-warning" key={warning}>{warning}</p>)}
-    </>}
-  </div>;
+    {selected ? <>
+      <div className="equipment-card-preview">
+        <EquipmentPhoto item={selected} kind="inverter" />
+        <div className="equipment-card-kpis">
+          <span className="equipment-brand">{selected.manufacturer}</span>
+          <span className="equipment-model">{selected.model}</span>
+          <strong>{num(selected.kw, Number.isInteger(selected.kw) ? 0 : 1)} kW</strong>
+          <small>{selected.mppt} MPPT{selected.channels != null && <> · {selected.channels}채널</>}</small>
+          {selected.availability && selected.availability !== "판매 중" && <small className="equipment-status">{selected.availability}</small>}
+          {selected.requires_combiner && <small>외부 접속반 필요</small>}
+        </div>
+      </div>
+      <details className="equipment-card-details">
+        <summary>인버터 사양·자료</summary>
+        <dl className="module-spec">
+          <div><dt>정격 출력</dt><dd>{selected.rating || `${selected.kw} kW`}</dd></div>
+          <div><dt>MPPT / DC 입력</dt><dd>{selected.mppt} / {selected.channels != null ? `${selected.channels}채널` : "채널 미확인"}{selected.requires_combiner && " · 외부 접속반 필요"}</dd></div>
+          {selected.availability && <div><dt>공급 상태</dt><dd>{selected.availability}</dd></div>}
+          {selected.ac_rating && <div><dt>교류 출력</dt><dd>{selected.ac_rating}</dd></div>}
+          <div><dt>최대 / 유로효율</dt><dd>{selected.max_efficiency_pct != null ? `${selected.max_efficiency_pct}%` : "미확인"} {selected.max_efficiency_qualifier} / {selected.euro_efficiency_pct != null ? `${selected.euro_efficiency_pct}%` : "유로효율 미확인"}</dd></div>
+          {selected.power_factor != null && <div><dt>역률</dt><dd>{selected.power_factor} 이상 (보수값)</dd></div>}
+          {selected.certified_efficiency_pct != null && <div><dt>인증서 효율</dt><dd>{selected.certified_efficiency_pct}%</dd></div>}
+          <div><dt>최대 DC 전압</dt><dd>{num(selected.max_dc_voltage_v)} V</dd></div>
+          <div><dt>MPPT 동작 범위</dt><dd>{selected.mppt_min_v}~{selected.mppt_max_v} V{selected.full_power_mppt_min_v != null && <> · 정격출력 {selected.full_power_mppt_min_v}~{selected.mppt_max_v} V</>}</dd></div>
+          {(selected.startup_voltage_v != null || selected.nominal_dc_voltage_v != null) &&
+            <div><dt>기동 / 정격 DC 전압</dt><dd>{num(selected.startup_voltage_v)} / {num(selected.nominal_dc_voltage_v)} V</dd></div>}
+          <div><dt>최대 입력 / 단락전류</dt><dd>{num(selected.max_input_current_a, 1)} / {num(selected.max_short_circuit_current_a, 1)} A (MPPT당)</dd></div>
+          <div><dt>최대 PV 어레이</dt><dd>{selected.max_pv_capacity_kwp != null ? `${num(selected.max_pv_capacity_kwp, 1)} kWp` :
+            `미확인${selected.recommended_max_pv_kwp ? ` · 대당 ${selected.recommended_max_pv_kwp} kWp 이하 권장` : ""}`}</dd></div>
+          {selected.fuse_a && <div><dt>퓨즈</dt><dd>{selected.fuse_a}</dd></div>}
+          {selected.voc_limit_at_10c_v != null && <div><dt>직렬 개방전압 규칙</dt><dd>10 °C 이상에서 {num(selected.voc_limit_at_10c_v)} V 이하 (매뉴얼 p.29)</dd></div>}
+          {selected.input_breaker_a != null && <div><dt>입력 / 출력 차단용량</dt><dd>{selected.input_breaker_a} A / {selected.output_breaker_a} A</dd></div>}
+          {selected.protection && <div><dt>보호등급 · 사용온도</dt><dd>{selected.protection}{selected.operating_temp_c && ` · ${selected.operating_temp_c} °C`}</dd></div>}
+          {selected.warranty && <div><dt>품질보증</dt><dd>{selected.warranty}</dd></div>}
+          {selected.ks_certificate && <div className="wide"><dt>KS 인증</dt><dd>{selected.ks_certificate}</dd></div>}
+          {selected.max_ac_current_a != null && <div><dt>최대 AC 전류</dt><dd>{selected.max_ac_current_a} A</dd></div>}
+          {selected.size_mm && <div><dt>크기</dt><dd>{selected.size_mm.replace(/\s*mm$/, "")} mm</dd></div>}
+          {(selected.weight_label || selected.weight_kg != null) && <div><dt>무게</dt><dd>{selected.weight_label ?? `${selected.weight_kg} kg`}</dd></div>}
+          <div><dt>단가 (가정)</dt><dd>{num(selected.unit_cost)}원/대</dd></div>
+          <div className="wide"><dt>출처</dt><dd>{selected.source_url ?
+            <a href={selected.source_url} target="_blank" rel="noreferrer">{selected.source}</a> : selected.source}</dd></div>
+          <CatalogFiles item={selected} />
+        </dl>
+        <p className="hint">{selected.euro_efficiency_pct != null
+          ? `물리 모델에 카탈로그 유로효율 ${selected.euro_efficiency_pct}%를 적용합니다.`
+          : "유로효율 미확인 · 물리 모델에는 고급 입력의 효율 가정값을 적용합니다."} {selected.price_basis}</p>
+        {selected.warnings?.map((warning) => <p className="inline-warning" key={warning}>{warning}</p>)}
+      </details>
+    </> : <div className="equipment-card-preview">
+      <div className="equipment-photo equipment-photo-placeholder"><Zap size={25} aria-hidden="true" /></div>
+      <div className="equipment-card-kpis"><span>가이드라인 조합</span><strong>자동 산정</strong><small>100·500·1,000 kW</small></div>
+    </div>}
+  </section>;
 }
 
 function AngleReadout({ ctx, eq }: { ctx: DesignContext; eq: Settings }) {
@@ -623,11 +721,17 @@ export function DesignEditor({
   const eq = design.equipment;
   const siteType = context.candidate?.site_type ?? "floating";
   const moduleSpec = context.modules?.find((m) => m.id === eq.module_preset);
+  const inverterSpec = context.inverters?.find((i) => i.id === eq.inverter_model);
+  const usesMarket = moduleSpec?.catalog_provider === "solarmarket" || inverterSpec?.catalog_provider === "solarmarket";
+  const chooseEquipment = (equipment: Settings) => onChange({ ...design, equipment });
   const checkedElectricalFields = electricalFields.map((field) => {
     if (moduleSpec?.missing_electrical && ["vmp_v", "voc_v", "voltage_temp_coeff_pct", "gamma_pdc"].includes(field.key)) {
       return { ...field, show: () => moduleSpec.missing_electrical!.includes(field.key), source: "미제공 · 계산 가정" };
     }
-    if (field.key === "inverter_efficiency" && eq.inverter_model === "dass_dsp_33125kshk_nj1") {
+    if (field.key === "inverter_efficiency" && inverterSpec?.euro_efficiency_pct != null) {
+      return { ...field, show: () => false };
+    }
+    if (field.key === "inverter_efficiency" && inverterSpec) {
       return { ...field, label: "계산용 인버터 효율 · 유로효율 미확인", source: "사용자 가정" };
     }
     return field;
@@ -638,11 +742,11 @@ export function DesignEditor({
       [key]: { ...design[key], [k]: k === "stress_pcts" || k === "price_scenarios" ? parseStress(v) : v },
     });
   const modes = MODE_OPTIONS.concat(
-    eq.capacity_mode === "area" ? [["area", "후보지 경계 면적 × 이용률", "지도에 그린 경계 면적으로 계산합니다."]] : [],
+    context.candidate?.geometry || eq.capacity_mode === "area" ? [["area", "지도 경계 면적 × 이용률"]] : [],
   );
-  const mode = modes.find((m) => m[0] === eq.capacity_mode) ?? modes[2];
   return (
     <aside className="card inspector">
+      <div className="editor-top">
       <div className="card-heading">
         <h3>{title}</h3>
         <span className={"save-state " + (dirty ? "dirty" : "")}>{dirty ? "저장 안 됨" : "저장됨"}</span>
@@ -651,10 +755,10 @@ export function DesignEditor({
       <div className="tabs" role="tablist">
         {(
           [
-            ["equipment", "② 설비·용량"],
-            ["angles", "③ 각도·방향"],
-            ["costs", "④ 공사비"],
-            ["finance", "⑤⑥ 수익·재무"],
+            ["equipment", "설비·용량"],
+            ["angles", "각도·방향"],
+            ["costs", "공사비"],
+            ["finance", "수익·재무"],
           ] as const
         ).filter(([k]) => tabs.includes(k)).map(([k, l]) => (
           <button role="tab" aria-selected={tab === k} className={tab === k ? "active" : ""} key={k} onClick={() => setTab(k)}>
@@ -663,75 +767,87 @@ export function DesignEditor({
         ))}
       </div>
       )}
+      </div>
       <div className="inspector-body">
-        <label className="field">
-          <span>대안 이름</span>
-          <input aria-label="대안 이름" value={design.name} onChange={(e) => onChange({ ...design, name: e.target.value })} />
-        </label>
+        <div className="design-input-header">
+          <label className="field">
+            <span>대안 이름</span>
+            <input aria-label="대안 이름" value={design.name} onChange={(e) => onChange({ ...design, name: e.target.value })} />
+          </label>
+          {tabs.includes("equipment") && <Fields fields={[energyBasisField]} values={{ energy_basis: "v8", ...eq }}
+            onChange={(key, value) => setGroup("equipment", key, value)} />}
+        </div>
 
         {tab === "equipment" && (
           <>
-            <ModulePicker
-              design={design}
-              modules={context.modules ?? []}
-              onChange={(equipment) => onChange({ ...design, equipment })}
-            />
-            <fieldset className="mode-picker">
-              <legend>설비 용량 입력 방식</legend>
-              <div className="segmented-options">
-                {modes.map(([value, label]) => (
-                  <label key={value} className={eq.capacity_mode === value ? "on" : ""}>
-                    <input
-                      type="radio"
-                      name="capacity_mode"
-                      value={value}
-                      checked={eq.capacity_mode === value}
-                      onChange={() => setGroup("equipment", "capacity_mode", value)}
-                    />
-                    {label}
-                  </label>
-                ))}
+            <div className="equipment-board">
+              <div className="equipment-cards">
+                <ModulePicker design={design} modules={context.modules ?? []} onChange={chooseEquipment} />
+                <InverterPicker equipment={eq} inverters={context.inverters ?? []} onChange={chooseEquipment} />
               </div>
-              <p className="hint">{mode[2]}</p>
-              {eq.capacity_mode === "site_area" && (
-                <Fields
-                  fields={[
-                    { key: "site_area_m2", label: "부지 면적", unit: "m²", step: 10 },
-                    { key: "reserve_pct", label: "여유 면적 (통로·유지보수·외곽 이격)", unit: "%", step: 1, source: "데모 가정" },
-                  ]}
-                  values={eq}
-                  onChange={(k, v) => setGroup("equipment", k, v)}
-                />
-              )}
-              {eq.capacity_mode === "capacity" && (
-                <Fields
-                  fields={[{ key: "target_capacity_kw", label: "원하는 총 설비용량", unit: "kW", step: 10 }]}
-                  values={eq}
-                  onChange={(k, v) => setGroup("equipment", k, v)}
-                />
-              )}
-              {eq.capacity_mode === "count" && (
-                <Fields
-                  fields={[{ key: "module_count", label: "모듈 수량", unit: "장" }]}
-                  values={eq}
-                  onChange={(k, v) => setGroup("equipment", k, v)}
-                />
-              )}
-              {eq.capacity_mode === "area" && (
-                <Fields
-                  fields={[{ key: "area_use_pct", label: "경계 면적 이용률", unit: "%", step: 0.1 }]}
-                  values={eq}
-                  onChange={(k, v) => setGroup("equipment", k, v)}
-                />
-              )}
-              <CapacityPreview design={design} candidate={context.candidate} />
-            </fieldset>
-            <Fields fields={layoutFields} values={eq} onChange={(k, v) => setGroup("equipment", k, v)} />
-            <InverterPicker equipment={eq} inverters={context.inverters ?? []} onChange={(equipment) => onChange({ ...design, equipment })} />
-            <details className="advanced">
-              <summary>전기 사양·발전량 모델 (고급)</summary>
-              <Fields fields={checkedElectricalFields} values={eq} onChange={(k, v) => setGroup("equipment", k, v)} />
-            </details>
+              <section className="equipment-capacity" aria-label="설비용량">
+                <CapacityPreview design={design} candidate={context.candidate} />
+                <label className="field">
+                  <span>용량 산정 기준</span>
+                  <select value={String(eq.capacity_mode ?? "count")} onChange={(e) => setGroup("equipment", "capacity_mode", e.target.value)}>
+                    {modes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                </label>
+                {eq.capacity_mode === "site_area" && (
+                  <Fields
+                    fields={[
+                      { key: "site_area_m2", label: "부지 면적", unit: "m²", step: 10 },
+                      { key: "reserve_pct", label: "여유 면적 (통로·유지보수·외곽 이격)", unit: "%", step: 1, source: "데모 가정" },
+                    ]}
+                    values={eq}
+                    onChange={(k, v) => setGroup("equipment", k, v)}
+                  />
+                )}
+                {eq.capacity_mode === "capacity" && (
+                  <Fields
+                    fields={[{ key: "target_capacity_kw", label: "원하는 총 설비용량", unit: "kW", step: 10 }]}
+                    values={eq}
+                    onChange={(k, v) => setGroup("equipment", k, v)}
+                  />
+                )}
+                {eq.capacity_mode === "count" && (
+                  <Fields
+                    fields={[{ key: "module_count", label: "모듈 수량", unit: "장" }]}
+                    values={eq}
+                    onChange={(k, v) => setGroup("equipment", k, v)}
+                  />
+                )}
+                {eq.capacity_mode === "area" && (
+                  <Fields
+                    fields={[{ key: "area_use_pct", label: "경계 면적 이용률", unit: "%", step: 0.1 }]}
+                    values={eq}
+                    onChange={(k, v) => setGroup("equipment", k, v)}
+                  />
+                )}
+              </section>
+            </div>
+            <div className="equipment-extra">
+              <details className="advanced">
+                <summary>어레이 배치·인버터 구성</summary>
+                <Fields fields={layoutFields} values={eq} onChange={(k, v) => setGroup("equipment", k, v)} />
+              </details>
+              <details className="advanced">
+                <summary>전기 사양 (고급)</summary>
+                <Fields fields={checkedElectricalFields} values={eq} onChange={(k, v) => setGroup("equipment", k, v)} />
+                {usesMarket && <p className="hint">장비별 온도계수와 인버터 효율은 물리 모델에 적용됩니다.</p>}
+              </details>
+              {context.solarmarket && <details className="advanced">
+                <summary>쏠라마켓 설계·견적 참고 자료</summary>
+                <p className="hint">카탈로그 기준일 {context.solarmarket.updated} ·{" "}
+                  <a href={context.solarmarket.url} target="_blank" rel="noreferrer">직병렬 설계 원문</a>
+                </p>
+                <ul>
+                  {context.solarmarket.references.map((record) => <li key={record.label}>
+                    <a href={record.url} target="_blank" rel="noreferrer">{record.label}</a> · {record.detail}
+                  </li>)}
+                </ul>
+              </details>}
+            </div>
           </>
         )}
 
@@ -754,7 +870,7 @@ export function DesignEditor({
               onChange={(k, v) => setGroup("costs", k, v)}
             />
             <p className="hint">
-              모듈(카탈로그·표 3-9)·인버터(표 3-12) 단가는 자동 반영됩니다. ‘견적 가정’ 항목은 실제 견적으로 바꾸세요. 부유체·계류장치는
+              모듈(표 3-9)·인버터(표 3-12) 환산 단가를 초기값으로 적용합니다. 실제 견적 단가가 있으면 입력하세요. 부유체·계류장치는
               설치장소 유형이 ‘수상’일 때만 계산에 들어갑니다.
             </p>
           </>
