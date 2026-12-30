@@ -14,6 +14,8 @@ from collections import OrderedDict
 
 import httpx
 
+from . import placesearch
+
 LOCAL_ATTRIBUTION = "내장 지역 중심점·근사 화면 범위 (행정경계 자료 아님)"
 OSM_ATTRIBUTION = "© OpenStreetMap contributors · ODbL · https://www.openstreetmap.org/copyright"
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
@@ -101,7 +103,8 @@ REGIONS = _build_regions()
 
 
 def _response(results, provider="local", warning=None):
-    attribution = {"nominatim": OSM_ATTRIBUTION, "kakao": KAKAO_ATTRIBUTION}.get(provider, LOCAL_ATTRIBUTION)
+    attribution = {"nominatim": OSM_ATTRIBUTION, "kakao": KAKAO_ATTRIBUTION,
+                   "osm": placesearch.ATTRIBUTION}.get(provider, LOCAL_ATTRIBUTION)
     return {"results": results, "provider": provider, "warning": warning, "attribution": attribution}
 
 
@@ -192,8 +195,33 @@ def _parse_upstream(rows):
     return results
 
 
-def search_places(query):
-    """Search on explicit submit; known region names always stay on-device."""
+def search_places(query, view=None):
+    """Search on explicit submit, then look up mapped names when no exact place was found.
+
+    `view` is the (west, south, east, north) map rectangle the user is looking at.
+    """
+    result = _search(query)
+    if any(row["kind"] == "place" for row in result["results"]):
+        return result
+    regions = [row for row in result["results"] if row["kind"] == "region"]
+    place_query = " ".join(query.split())
+    province, _, remainder = place_query.partition(" ")
+    # The region lookup already used the province. A leading abbreviation such as
+    # '충남' should not become part of the facility name in the OSM lookup.
+    if remainder and any(province.casefold() in aliases.split("|") for _, aliases, *_ in _PROVINCES):
+        place_query = remainder
+    try:
+        places = placesearch.search(place_query, view, regions)
+    except (httpx.HTTPError, ValueError, TypeError, KeyError) as error:
+        if isinstance(error, ValueError) and "지도" in str(error):
+            raise
+        return {**result, "warning": "지도 이름 검색에 연결할 수 없습니다. 잠시 후 다시 시도하세요."}
+    if places:
+        return _response(places + regions[:1], "osm")
+    return result
+
+
+def _search(query):
     global _last_request_at
     query = " ".join(query.split())
     if not 2 <= len(query) <= 120:
@@ -214,7 +242,7 @@ def search_places(query):
     if provider == "kakao" and not os.getenv("KAKAO_REST_API_KEY", "").strip():
         return _response(suggestions, warning="카카오 검색이 켜져 있지만 KAKAO_REST_API_KEY가 없습니다. 서버 .env에 키를 넣고 다시 시작하세요.")
     if provider not in ("nominatim", "kakao"):
-        return _response(suggestions, warning="지금은 시·군 이름과 '위도, 경도'만 찾을 수 있습니다. 아파트·건물·주소 검색은 서버에 카카오 API 키를 설정하면 사용할 수 있습니다.")
+        return _response(suggestions, warning="아파트·건물·저수지 이름은 지도에 등록된 이름으로 찾습니다. 찾지 못하면 시·군 이름을 함께 입력하거나 지도를 그 지역으로 옮긴 뒤 검색하세요. 도로명·지번 주소 검색은 서버에 카카오 API 키가 필요합니다.")
 
     cache_key = provider + ":" + query.casefold()
     # Serialise all upstream requests across FastAPI worker threads. Hold the
