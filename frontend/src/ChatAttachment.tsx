@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { Paperclip } from "lucide-react";
 import { api } from "./api";
-import type { Candidate, Design, Run } from "./types";
+import type { Candidate, Design, Polygon, Run, SiteType } from "./types";
 
 export type CsvSummary = { headers: string[]; row_count: number };
 export type ChatAnalysis = { signal: AbortSignal; onProgress: (message: string) => void };
 export type ImportTarget = {
   projectId: string; candidateId: string; designId: string; loading?: boolean;
   beforeApply: () => Promise<void>;
+  /** A site picked on the map but not saved yet: the chatbot answers about it. */
+  pickedSite?: () => { name: string; latitude: number; longitude: number; geometry: Polygon; site_type: SiteType } | null;
   /** The site a chatbot design goes to: saves a site picked on the map first. */
   ensureSite?: () => Promise<{ candidateId: string; designId: string } | null>;
   /** With analysis options, wait for this design's analysis result. */
