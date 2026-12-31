@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { date, num } from "./api";
 import { EquipmentSources, MonthlyEnergyChart, ReviewSteps, Term, Verdict } from "./Steps";
-import { basisLabel, energyBand } from "./energyBasis";
+import { basisLabel, costGaps, currentNote, energyBand, v8Weather } from "./energyBasis";
+import { SitingVerdict } from "./SitingReview";
 import type { Run } from "./types";
 import { AssumptionTable, CapacityPlanCard, FinancingCard, ResultSummary, ScenarioTable, WeatherStationCard } from "./Business";
 
@@ -26,6 +27,8 @@ export default function ReportBody({ run, appendix }: { run: Run; appendix: Reac
   const { site, equipment, costs, revenue } = result.steps;
   const e = result.economics;
   const band = energyBand(result);
+  const station = v8Weather(result);
+  const { candidate } = run.snapshot;
   const kpis: [ReactNode, string, string?][] = [
     ["설비용량", `${num(result.capacity_dc_kw, 0)} kW`, `AC ${num(result.capacity_ac_kw)} kW`],
     ["연간 발전량", `${num(result.annual_kwh / 1000, 0)} MWh`, band ? `${basisLabel(result)} · ${band.name === "P10–P90" ? "범위" : "보수적~낙관적"} ${num(band.p10 / 1000, 0)}–${num(band.p90 / 1000, 0)} MWh` : "물리 모델 단독"],
@@ -39,15 +42,17 @@ export default function ReportBody({ run, appendix }: { run: Run; appendix: Reac
   const steps: [string, string][] = [
     ["① 설치대상지", `${site.province} ${site.nearest_city} · ${site.structure_type === "seasonal" ? "가변형" : `고정형 ${site.tilt}°`} · 정남향 · 설계풍속 ${site.wind_speed_ms} m/s`],
     ["② 기자재", `${equipment.module.module_model} · ${equipment.module.module_power_w} W × ${num(equipment.module_count)}장 = ${num(result.capacity_dc_kw, 0)} kW · 인버터 ${equipment.inverter.units.map((u) => `${u.model ? u.model + " " : ""}${u.kw} kW×${u.count}`).join(" + ")} · ${equipment.grid.voltage}`],
-    ["③ 발전량", `연 ${num(result.annual_kwh / 1000, 0)} MWh · ${result.physics.years.length}년 기상(${result.physics.years[0]}~${result.physics.years.at(-1)}) · ${basisLabel(result)}`],
-    ["④ 공사비", `${eok(costs.total)} · 연 유지관리 ${num(costs.annual_om / 10000)}만 원`],
+    ["③ 발전량", `연 ${num(result.annual_kwh / 1000, 0)} MWh · ${station ?? `${result.physics.years.length}년 기상(${result.physics.years[0]}~${result.physics.years.at(-1)})`} · ${basisLabel(result)}`],
+    ["④ 공사비", `${eok(costs.total)} · 연 유지관리 ${num(costs.annual_om / 10000)}만 원${costs.annual_rent ? ` · 연 임대료 ${num(costs.annual_rent / 10000)}만 원` : ""}`],
     ["⑤ 수익", `1년차 ${eok(revenue.first_year_revenue, 2)} (${num(revenue.price_per_kwh, 0)}원/kWh${revenue.purpose === "self" ? ", 소내소비 포함" : ""})`],
     ["⑥ 재무성", `B/C ${num(e.bc, 2)} · NPV ${eok(e.npv)} · 필요 판매단가 ${num(e.required_price_per_kwh, 1)}원`],
   ];
   const assumed = costs.items.filter((item) => item.source.includes("가정"));
   const checks = [
     ...(assumed.length ? [`${assumed.map((item) => item.label).join("·")} 단가에는 추정값을 사용했습니다. 실제 견적으로 바꿔 다시 분석하세요.`] : []),
-    ...result.provenance.warnings.filter((w) => !w.startsWith("개략 모듈 배치")).slice(0, 4),
+    ...costGaps(run),
+    ...(band && "outdated" in band && band.outdated ? ["보수적·낙관적 발전량 범위에 모델 오차가 들어 있지 않습니다. 다시 분석하면 반영됩니다."] : []),
+    ...result.provenance.warnings.filter((w) => !w.startsWith("개략 모듈 배치") && !costGaps(run).includes(w)).slice(0, 4),
     "인허가, 계통 접속 가능 용량, 구조·계류 안전성은 별도 확인이 필요합니다.",
   ];
   return (
@@ -67,6 +72,8 @@ export default function ReportBody({ run, appendix }: { run: Run; appendix: Reac
 
       <Section n={1} title="결론">
         <Verdict result={result} />
+        <SitingVerdict target={{ name: candidate.name, latitude: candidate.latitude, longitude: candidate.longitude,
+          geometry: candidate.geometry, siteType: candidate.site_type, capacityKw: result.capacity_dc_kw }} />
       </Section>
 
       <Section n={2} title="핵심 지표">
@@ -184,12 +191,13 @@ export default function ReportBody({ run, appendix }: { run: Run; appendix: Reac
         {appendix}
         <h3>계산 가정 전체</h3>
         <p className="hint">
-          기상자료: {result.provenance.weather_source} · {result.provenance.period.start.slice(0, 10)} ~{" "}
+          {station && <>기상자료: {station}. 발전량과 사업성은 이 자료로 계산했고, 아래의 ERA5·1991~2020 관련 항목은 참고용 물리 모델에만 적용됩니다.<br /></>}
+          {station ? "참고용 물리 모델 기상자료" : "기상자료"}: {result.provenance.weather_source} · {result.provenance.period.start.slice(0, 10)} ~{" "}
           {result.provenance.period.end.slice(0, 10)}
         </p>
         <ul>
           {result.provenance.assumptions.map((text, i) => (
-            <li key={i}>{text}</li>
+            <li key={i}>{currentNote(text)}</li>
           ))}
         </ul>
         <details>
