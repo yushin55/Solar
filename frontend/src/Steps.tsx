@@ -16,7 +16,7 @@ import {
   YAxis,
 } from "recharts";
 import { num } from "./api";
-import { basisLabel, energyBand } from "./energyBasis";
+import { basisLabel, costGaps, currentNote, energyBand, futureWeatherError } from "./energyBasis";
 import type { Result, Run } from "./types";
 
 // Validated categorical order (dataviz validator: all checks pass on white).
@@ -82,7 +82,7 @@ export const GLOSSARY: Record<string, string> = {
   "필요 판매단가": "B/C가 정확히 1이 되는 전력 판매단가입니다. 실제 계약단가가 이보다 높을수록 여유가 있습니다. 입찰가가 아니라 후보지 비교용 기준값입니다.",
   "P10–P90": "운영 발전소로 검증한 예측 오차 범위입니다. 실제 발전량이 이 범위 아래(P10 미만)일 확률은 약 10%, 위(P90 초과)일 확률도 약 10%입니다.",
   "보수적·낙관적 예상 발전량":
-    "과거 관측소 기상으로 시뮬레이션한 신규 후보지의 12개월 예상 발전량 범위입니다. 같은 설비에 과거 기간별 12개월 기상을 넣어 계산한 값 중 보수적(P90, 하위 10%)과 낙관적(P10, 상위 10%)입니다. 날씨 차이만 반영하며 모델 자체의 오차는 들어 있지 않습니다.",
+    "신규 후보지의 12개월 예상 발전량 범위입니다. 과거 기간별 날씨 변동에 모델 오차(발전소를 하나씩 빼고 검증한 오차)를 합쳐, 실제 발전량이 보수적(P90) 값보다 낮을 확률이 약 10%, 낙관적(P10) 값보다 높을 확률이 약 10%가 되도록 계산했습니다.",
   MAPE: "평균 절대 백분율 오차. 월 발전량 예측이 실제와 평균 몇 % 차이 나는지를 뜻합니다. 낮을수록 정확합니다.",
   "장소 분리 검증": "발전소 하나를 빼고 나머지로 모델을 만든 뒤, 뺀 발전소를 예측해 오차를 재는 방식입니다. 처음 보는 후보지에 대한 성능을 정직하게 보여줍니다.",
   설비이용률: "1년 내내 정격출력으로 발전했을 때 대비 실제 발전량의 비율입니다. 국내 태양광은 보통 13~16%입니다.",
@@ -216,10 +216,10 @@ function TeamV8Card({ result }: { result: Result }) {
         </li>
         <li>
           검증: 월별 WAPE <b>{num(v.monthly_wape_pct, 1)}%</b> ({v.weather}, {v.plants}개소 {num(v.plant_months, 0)} 발전소·월) ·
-          미래 기상 예측 오차는 검증 전
+          미래 기상으로 예측할 때의 오차 <b>{num(futureWeatherError(t), 2)}%</b> (팀 검증 기록)
         </li>
       </ul>
-      <small>{t.limits.join(" ")}</small>
+      <small>{t.limits.map(currentNote).join(" ")}</small>
     </div>
   );
 }
@@ -246,6 +246,7 @@ function PeriodRange({ v8 }: { v8: NonNullable<Result["team_v8"]> }) {
       </div>
       <p className="hint">
         단위 MWh. “이 설비가 그 기간과 같은 날씨에서 운영된다면 12개월 동안 얼마나 생산할까”를 기간마다 계산했습니다. {v8.range_basis}.
+        {v8.model_error_pct == null && " 이 결과의 범위에는 모델 오차가 들어 있지 않습니다. 다시 분석하면 반영됩니다."}
       </p>
     </details>
   );
@@ -624,9 +625,10 @@ export function ReviewSteps({
           </table>
         </div>
         <p className="hint">
-          연간 유지관리비 {num(costs.annual_om / 10000)}만 원 · 인버터 교체{" "}
+          연간 유지관리비 {num(costs.annual_om / 10000)}만 원 · 연간 임대료 {num((costs.annual_rent ?? 0) / 10000)}만 원 · 인버터 교체{" "}
           {costs.replacement_year}년차 {num(costs.replacement_cost / 10000)}만 원(표 3-12 구매비)
         </p>
+        {costGaps(run).map((gap) => <p className="inline-warning" key={gap}>{gap}</p>)}
       </Step>
       <Step
         id="revenue"
