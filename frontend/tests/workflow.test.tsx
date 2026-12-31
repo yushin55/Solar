@@ -347,6 +347,12 @@ beforeEach(() => {
             demo: false,
           },
         ];
+      else if (path === "/siting/review") value = {
+        overall: "HOLD", overall_label: "판정 보류 · 12개 항목 중 8개 미판정", hold_reason: "토지이용계획(VWorld)이 연결되지 않아 설치 가능 여부를 판단할 수 없습니다.",
+        as_of: "2026-11-23", source: "법령정리", area_m2: 10000, disclaimer: "1차 검토 결과입니다.",
+        place: { province: "충청남도", city: "아산시", basis: "좌표" }, connections: { gyeonggi_layers: null, vworld: false, law_api: false },
+        items: [{ id: 1, name: "용도지역", result: "UNJUDGED", label: "미판정" }, { id: 7, name: "이격거리", result: "CONSULT", label: "협의 필요" }],
+      };
       else if (path === "/health") value = { storage: "local" };
       else if (path === "/catalogs") value = { defaults: initial, modules: [], guideline: "test" };
       else if (path === "/projects/p2/workspace")
@@ -633,6 +639,50 @@ it("duplicates, re-analyses, registers results for comparison and opens a printa
   expect(within(report).getByRole("heading", { name: /가이드라인 6단계 요약/ })).toBeTruthy();
   expect(within(report).getByText(/15직렬 × 33병렬 = 500장/)).toBeTruthy();
   expect(within(report).getByText(/2025-01-01 ~ 2026-01-01/)).toBeTruthy();
+  // 보고서만 받은 사람도 입지 판정을 알 수 있어야 한다: 결론 바로 아래, 핵심 지표 앞.
+  const verdict = within(report).getByRole("region", { name: "검토 결론" });
+  const siting = verdict.nextElementSibling as HTMLElement;
+  expect(siting.getAttribute("aria-label")).toBe("입지 판정");
+  await within(siting).findByText("판정 보류 · 12개 항목 중 8개 미판정");
+  expect(siting.textContent).toContain("확인하지 못한 항목 1개: 용도지역");
+  expect(siting.textContent).toContain("이격거리(협의 필요)");
+});
+it("says so in the report when the siting verdict cannot be loaded", async () => {
+  const { SitingVerdict } = await import("../src/SitingReview");
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: "연결 실패" }), { status: 500 })));
+  render(<SitingVerdict target={{ name: "a", latitude: 36.5, longitude: 127, geometry: null }} />);
+  expect(await screen.findByText(/이 보고서만으로는 설치 가능 여부를 알 수 없습니다/)).toBeTruthy();
+});
+it("stays on step 2 and marks the rejected field until it is corrected", async () => {
+  const user = userEvent.setup();
+  const answer = globalThis.fetch;
+  vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+    const price = init?.method === "PATCH" && JSON.parse(String(init.body)).finance?.fixed_price;
+    return typeof price === "number" && price < 0
+      ? new Response(JSON.stringify({ detail: [{ type: "greater_than_equal", loc: ["finance", "fixed_price"], msg: "판매단가: 0 이상이어야 합니다." }] }), { status: 422 })
+      : answer(input, init);
+  }));
+  render(<App />);
+  const saved = await screen.findByRole("combobox", { name: "저장된 후보지 선택" });
+  await user.selectOptions(saved, within(saved).getAllByRole("option").find((o) => (o as HTMLOptionElement).value)!);
+  await user.click(screen.getByRole("button", { name: /^다음/ }));
+  await screen.findByRole("heading", { name: /2단계/ });
+  await user.click(screen.getByRole("tab", { name: "수익·재무" }));
+  const price = () => document.querySelector<HTMLInputElement>('.fields input[aria-label*="판매단가"][type="number"]')!;
+  fireEvent.change(price(), { target: { value: "-100" } });
+  await user.click(screen.getByRole("tab", { name: "설비·용량" }));
+  await user.click(screen.getByRole("button", { name: /저장하고 분석/ }));
+  // 틀린 칸이 있는 탭이 열리고, 3단계로 넘어가지 않으며, 분석도 시작하지 않는다.
+  await waitFor(() => expect(price()?.getAttribute("aria-invalid")).toBe("true"));
+  expect(document.activeElement).toBe(price());
+  expect(price().closest(".field")!.textContent).toContain("0 이상이어야 합니다.");
+  expect(screen.getByRole("heading", { name: /2단계/ })).toBeTruthy();
+  expect(runs).toHaveLength(0);
+  fireEvent.change(price(), { target: { value: "150" } });
+  expect(price().getAttribute("aria-invalid")).toBeNull();
+  await user.click(screen.getByRole("button", { name: /저장하고 분석/ }));
+  await screen.findByRole("heading", { name: "③ 설치용량 및 연간발전량" });
+  expect(runs).toHaveLength(1);
 });
 describe("angle comparison estimate", () => {
   it("interpolates the analysed tilt × azimuth grid and refuses outside it", async () => {
@@ -657,6 +707,24 @@ it("starts without a preselected site and explains locked steps", async () => {
   await user.click(screen.getByRole("button", { name: /발전량 예측/ }));
   expect(await screen.findByRole("status")).toHaveProperty("textContent", expect.stringContaining("먼저 지도에서 부지를 골라 주세요"));
   expect(screen.queryByRole("heading", { name: /2단계/ })).toBeNull();
+});
+
+it("recovers without a leftover error when the remembered project no longer exists", async () => {
+  localStorage.setItem("solar-project-v2", "gone");
+  const answer = globalThis.fetch;
+  let listProjects = () => {};
+  const missingShown = new Promise<void>((resolve) => { listProjects = resolve; });
+  vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+    if (input === "/api/projects/gone/workspace")
+      return new Response(JSON.stringify({ detail: "자료를 찾을 수 없습니다." }), { status: 404 });
+    if (input === "/api/projects") await missingShown;
+    return answer(input, init);
+  }));
+  render(<App />);
+  expect((await screen.findByRole("alert")).textContent).toContain("자료를 찾을 수 없습니다.");
+  listProjects();
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  await waitFor(() => expect(localStorage.getItem("solar-project-v2")).toBe("p1"));
 });
 
 it("returns to the first screen (step 1, no site selected) when the logo is clicked", async () => {
@@ -687,7 +755,7 @@ describe("team v8 energy in step ③", () => {
       team_v8: {
         model: "solartech_1127_cloudy_angle_rain", model_label: "팀 v8 예측식 (각도·강수·흐린 날 보정, 기상청 관측)",
         formula: "E_day = …", terms: { w: "흐린 날 가중치" }, coefficients: { scale: 0.7053, beta0: -0.0664, beta1_per_hour: 0.0129, cloudy_weight: 0.5 },
-        fitted_on: "28개소", source: "1127", limits: ["미래 기상 예측 오차는 아직 검증 전입니다."], as_of: "2026-11-30",
+        fitted_on: "28개소", source: "1127", limits: ["월 오차 13.7%는 실제 관측 기상으로 검증한 값입니다. 미래 기상으로 예측했을 때의 오차는 아직 검증 전입니다."], as_of: "2026-11-30",
         period: "2026-12 ~ 2027-11",
         station: { id: 131, name: "청주", distance_km: 42.5, latitude: 36.64, longitude: 127.44, min_history_years: 10, latest_day: "2026-05-31" },
         annual_kwh: 120000, annual_conservative_kwh: 114000, annual_optimistic_kwh: 131000,
@@ -702,7 +770,9 @@ describe("team v8 energy in step ③", () => {
     expect(screen.getByText(/2026-12 ~ 2027-11 12개월 예상 발전량은/)).toBeTruthy();
     expect(screen.getAllByText(/청주/).length).toBeGreaterThan(0);
     expect(screen.getByText(/월별 WAPE/).textContent).toContain("13.7%");
-    expect(screen.getByText(/월별 WAPE/).textContent).toContain("미래 기상 예측 오차는 검증 전");
+    expect(screen.getByText(/월별 WAPE/).textContent).toContain("미래 기상으로 예측할 때의 오차 16.67%");
+    // 예전에 저장한 결과에 남은 '검증 전' 문장도 같은 값으로 읽힌다.
+    expect(document.body.textContent).not.toContain("검증 전");
     expect(screen.getAllByText("보수적·낙관적 예상 발전량").length).toBeGreaterThan(0);
     expect(screen.getAllByRole("listitem").some((li) => li.textContent!.includes("보수적 예상 P90이면 0.90"))).toBe(true);
     expect(screen.getByText(/과거 관측소 기상으로 시뮬레이션한 신규 후보지의 12개월 예상 발전량 범위: 보수적 114 MWh ~ 낙관적 131 MWh/)).toBeTruthy();
@@ -714,4 +784,14 @@ it("uses the map-first layout while the workspace is still loading", async () =>
   const { container } = render(<App />);
   expect(await screen.findByText("작업 공간을 불러오고 있습니다")).toBeTruthy();
   expect(container.querySelector(".app")!.classList.contains("climate-layout")).toBe(true);
+});
+
+it("does not make a report from a result priced below zero", async () => {
+  designs[0].finance = { ...designs[0].finance, sale_mode: "fixed", fixed_price: -100 };
+  const user = userEvent.setup();
+  render(<App />);
+  await analyseFromStart(user);
+  await user.click(screen.getByRole("button", { name: "검토 보고서", exact: true }));
+  await screen.findByRole("heading", { name: "판매단가가 음수라 보고서를 만들 수 없습니다" });
+  expect(screen.queryByRole("button", { name: "인쇄 · PDF 저장" })).toBeNull();
 });
