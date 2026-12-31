@@ -48,7 +48,10 @@ export function WeatherStationCard({ result }: { result: Result }) {
           <span className="muted">이 결과는 일사 보정 자료가 들어가기 전에 계산됐습니다. 다시 분석하면 가장 가까운 기상청 일사계로 보정합니다.</span>
         )}
       </p>
-      {site.weather_basis && <p className="hint">{site.weather_basis}</p>}
+      {site.weather_basis && <p className="hint">
+        {result.energy_basis === "v8" && "발전량은 기상청 관측소의 과거 기상으로 계산했습니다. 다음은 참고용 물리 모델의 기상자료입니다. "}
+        {site.weather_basis}
+      </p>}
     </section>
   );
 }
