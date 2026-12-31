@@ -24,15 +24,15 @@ from pydantic import ValidationError
 
 from . import (calibration, energy_cache, generation, kma, kwater, landuse, lawapi, mapfeatures, memory, rda,
                regulations, roofprints, siting_review, solar_regions, solartech, stations, vworld, waterbodies, weather)
-from . import chat_design, chat_document, chat_import, doc_conditions
+from . import chat_design, chat_document, chat_import, comparison, doc_conditions, input_errors
 from .support_chat import has_capacity
 from .engine import catalog, guideline, siting, solarmarket
 from .geocoding import search_places
 from .legacy_data import readable
-from .seed import seed_candidates
+from .seed import repair_demo_sites, seed_candidates
 from .sitefinder import building_at, find_sites
 from .waterbodies import find_water_bodies
-from .schemas import (CandidateCreate, DesignCreate, Equipment, ProjectCreate, ProjectPatch, SitingReviewRequest,
+from .schemas import (STRUCTURE_PER_KW, CandidateCreate, ComparisonRequest, DesignCreate, Equipment, Finance, ProjectCreate, ProjectPatch, SitingReviewRequest,
                       SolarEstimateRequest, defaults)
 from .store import create_repository
 from .support_chat import router as support_chat_router
@@ -44,6 +44,8 @@ logger = logging.getLogger(__name__)
 def isnan(value):
     return value is None or (isinstance(value, float) and math.isnan(value))
 VERSION = "2.0.0"
+# 화면 목록과 비교에 쓰지 않는 큰 결과(8,760시간·모듈 좌표)
+HEAVY = ("result.hourly", "result.layout.modules")
 
 
 def now():
@@ -66,10 +68,20 @@ def find(repo, kind, identifier):
 
 
 def project_summary(repo, project):
-    # 개수·최근 상태만 필요하므로 본문(시간별 결과 등)은 읽지 않는다.
-    candidates = repo.list_meta("candidates", project_id=project["id"])
-    designs = repo.list_meta("designs", project_id=project["id"])
-    runs = repo.list_meta("runs", project_id=project["id"])
+    return project_summaries(repo, [project], project_id=project["id"])[0]
+
+
+def project_summaries(repo, projects, **where):
+    # 개수·최근 상태만 필요하므로 본문(시간별 결과 등)은 읽지 않는다. 종류별로 한 번만 읽어 프로젝트별로 나눈다.
+    related = {}
+    for kind in ("candidates", "designs", "runs"):
+        for item in repo.list_meta(kind, **where):
+            related.setdefault((kind, item.get("project_id")), []).append(item)
+    return [summarize_project(project, *(related.get((kind, project["id"]), []) for kind in ("candidates", "designs", "runs")))
+            for project in projects]
+
+
+def summarize_project(project, candidates, designs, runs):
     latest = max(runs, key=lambda item: item["created_at"], default=None)
     return {**project, "candidate_count": len(candidates), "design_count": len(designs), "run_count": len(runs),
             "last_run_at": latest["created_at"] if latest else None, "last_run_status": latest["status"] if latest else None,
@@ -176,7 +188,7 @@ def checked(schema, payload):
     try:
         return schema.model_validate(payload).model_dump()
     except ValidationError as error:
-        raise HTTPException(422, error.errors(include_context=False, include_url=False, include_input=False)) from error
+        raise HTTPException(422, input_errors.korean(error.errors())) from error
 
 
 def input_only(item, model):
@@ -275,6 +287,8 @@ def create_app(repository=None, seed=None):
                 repo.put("runs", run)
         migrate_v2(repo)
         migrate_v8_default(repo)
+        if repaired := repair_demo_sites(repo, now()):
+            logger.info("예시 후보지 %d곳의 위치를 원래 수면으로 되돌렸습니다.", len(repaired))
         do_seed = seed if seed is not None else os.getenv("SEED_DEMO", "true").lower() == "true"
         if do_seed and not repo.get("meta", "kwater_seeded"):
             add_project(repo, {"name": "K-water 실적 기반 태양광 검토", "description": "OSM 수면 경계(예당저수지·탑정호)와 아산정수장 운영실적 재현 검토. 기상은 ERA5 재분석 관측 이력입니다.", "demo": True})
@@ -387,8 +401,7 @@ def create_app(repository=None, seed=None):
     @app.exception_handler(RequestValidationError)
     async def request_validation_error(request, error):
         # Invalid NaN/Infinity input must still yield a valid JSON error response.
-        detail = [{key: item[key] for key in ("type", "loc", "msg") if key in item} for item in error.errors()]
-        return JSONResponse(status_code=422, content={"detail": detail})
+        return JSONResponse(status_code=422, content={"detail": input_errors.korean(error.errors())})
 
     @app.middleware("http")
     async def memory_guard(request, call_next):
@@ -435,7 +448,7 @@ def create_app(repository=None, seed=None):
                                 "references": solarmarket.REFERENCES},
                 "inverter_units": [{"kw": kw, "unit_cost": cost, "junction": guideline.JUNCTION[kw]}
                                    for kw, cost in guideline.INVERTER_UNITS.items()],
-                "string_example": guideline.STRING_EXAMPLE, "guideline": guideline.SOURCE, "defaults": values}
+                "string_example": guideline.STRING_EXAMPLE, "structure_per_kw": STRUCTURE_PER_KW, "guideline": guideline.SOURCE, "defaults": values}
 
     @app.get("/api/guideline/site")
     def guideline_site(latitude: float = Query(..., ge=33, le=39), longitude: float = Query(..., ge=124, le=132)):
@@ -462,8 +475,7 @@ def create_app(repository=None, seed=None):
             longitude = float(payload.get("longitude"))
             equipment = Equipment.model_validate(payload.get("equipment") or {}).model_dump()
         except ValidationError as exc:
-            fields = ", ".join(str(err["loc"][-1]) for err in exc.errors()[:3])
-            raise HTTPException(422, f"입력값을 확인하세요 (빈 칸이거나 범위를 벗어난 값: {fields})") from exc
+            raise HTTPException(422, " ".join(row["msg"] for row in input_errors.korean(exc.errors())[:3])) from exc
         except (TypeError, ValueError) as exc:
             raise HTTPException(422, "후보지 좌표가 필요합니다.") from exc
         if not (33 <= latitude <= 39 and 124 <= longitude <= 132):
@@ -802,7 +814,8 @@ def create_app(repository=None, seed=None):
     @app.get("/api/map-features")
     def map_features(west: float, south: float, east: float, north: float):
         try:
-            return mapfeatures.viewport(west, south, east, north)
+            # 경계 수천 개를 응답 모델로 다시 변환하지 않고 바로 JSON으로 보낸다.
+            return JSONResponse(mapfeatures.viewport(west, south, east, north))
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
         except PermissionError as error:
@@ -846,7 +859,7 @@ def create_app(repository=None, seed=None):
     @app.get("/api/projects")
     def projects(request: Request):
         repo = request.app.state.repo
-        return sorted([project_summary(repo, item) for item in repo.list("projects")], key=lambda item: item["updated_at"], reverse=True)
+        return sorted(project_summaries(repo, repo.list("projects")), key=lambda item: item["updated_at"], reverse=True)
 
     @app.post("/api/projects", status_code=201)
     def create_project(payload: ProjectCreate, request: Request):
@@ -903,18 +916,21 @@ def create_app(repository=None, seed=None):
     def workspace(identifier: str, request: Request):
         repo = request.app.state.repo
         project = find(repo, "projects", identifier)
-        runs = []
-        for run in repo.list("runs", project_id=identifier):
-            summary = dict(run)
-            if summary.get("result"):
-                summary["result"] = {key: value for key, value in summary["result"].items() if key != "hourly"}
-                if summary["result"].get("layout"):
-                    summary["result"]["layout"] = {key: value for key, value in summary["result"]["layout"].items()
-                                                   if key != "modules"}
-            runs.append(summary)
+        runs = repo.list_without("runs", HEAVY, project_id=identifier)
         return {"project": project_summary(repo, project),
                 "candidates": [readable("candidates", item) for item in repo.list("candidates", project_id=identifier)],
                 "designs": [with_defaults(readable("designs", item)) for item in repo.list("designs", project_id=identifier)], "runs": runs}
+
+    @app.post("/api/projects/{identifier}/comparison")
+    def compare_runs(identifier: str, payload: ComparisonRequest, request: Request):
+        """발전량 모델이 섞인 분석들을 같은 기준(팀 v8)으로 다시 계산해 비교한다. 저장된 결과는 바꾸지 않는다."""
+        repo = request.app.state.repo
+        find(repo, "projects", identifier)
+        wanted = set(payload.run_ids)
+        runs = [run for run in repo.list_without("runs", HEAVY, project_id=identifier, status="completed") if run["id"] in wanted]
+        if not runs:
+            raise HTTPException(404, "비교할 분석 결과를 찾을 수 없습니다.")
+        return comparison.compare(runs)
 
     @app.post("/api/projects/{identifier}/candidates", status_code=201)
     def create_candidate(identifier: str, payload: CandidateCreate, request: Request):
@@ -1014,6 +1030,7 @@ def create_app(repository=None, seed=None):
         design = find(repo, "designs", identifier)
         project = find(repo, "projects", design["project_id"])
         candidate = find(repo, "candidates", design["candidate_id"])
+        checked(Finance, input_only(with_defaults(readable("designs", design))["finance"], Finance))
         # RUN_MODE=sync computes inside the request. Required on Cloud Run with
         # request-based billing, where CPU is withdrawn once the response is sent
         # and a background thread would stall mid-analysis.
@@ -1081,7 +1098,11 @@ def create_app(repository=None, seed=None):
         writer.writerow(["run_id", identifier])
         writer.writerow(["engine_version", run["snapshot"]["engine_version"]])
         provenance = result["provenance"]
-        writer.writerow(["weather", provenance["weather_source"], f"{provenance['period']['start']} ~ {provenance['period']['end']}"])
+        v8 = result.get("team_v8")
+        if result.get("energy_basis") == "v8" and v8:
+            writer.writerow(["weather", f"기상청 {v8['station']['name']} 관측소({v8['station']['distance_km']}km) 과거 {len(v8['periods'])}개 기간",
+                             " / ".join(row["period"] for row in v8["periods"])])
+        writer.writerow(["weather_physics_reference" if result.get("energy_basis") == "v8" else "weather", provenance["weather_source"], f"{provenance['period']['start']} ~ {provenance['period']['end']}"])
         return Response("\ufeff" + stream.getvalue(), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="solar-{identifier}.csv"'})
 
