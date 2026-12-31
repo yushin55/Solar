@@ -21,7 +21,7 @@ export default defineConfig({
     warmup: { clientFiles: ["./src/MapView.tsx"] },
     proxy: {
       "/api": {
-        target: process.env.API_PROXY_TARGET || "http://127.0.0.1:8000",
+        target: process.env.API_PROXY_TARGET || "http://127.0.0.1:8001",
         changeOrigin: true,
       },
     },
