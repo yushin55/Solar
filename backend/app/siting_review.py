@@ -3,7 +3,8 @@
 Rules follow the team's 「태양광 입지판정 법령정리 웹개발용」 36판 (2026-12-06; 조례값 부록 A는 25판, 35판 대조). Every
 result is a *1차 검토 결과*: data that is missing or not yet connected is reported
 as CHECK, never as PASS. Grades: BLOCK > COND > CONSULT > CHECK > PASS (INFO is
-shown but never decides the overall result).
+shown but never decides the overall result). 불가·조건부·협의가 확인되지 않았는데
+판정하지 못한 항목이 남아 있으면 종합은 PASS가 아니라 HOLD(판정 보류)다.
 """
 
 import logging
@@ -29,7 +30,10 @@ logger = logging.getLogger(__name__)
 # UNJUDGED(미판정, 26판): 데이터 미연결·호출 실패. 회색으로 따로 세고 종합 판정 순서에서 뺀다.
 RANK = {"BLOCK": 5, "COND": 4, "CONSULT": 3, "CHECK": 2, "PASS": 1, "INFO": 0, "UNJUDGED": -1}
 LABELS = {"BLOCK": "설치 불가", "COND": "조건부 가능", "CONSULT": "기관 협의·심의 필요",
-          "CHECK": "조례·현장 확인 필요", "INFO": "참고", "PASS": "문제 없음", "UNJUDGED": "미판정"}
+          "CHECK": "조례·현장 확인 필요", "INFO": "참고", "PASS": "문제 없음", "UNJUDGED": "미판정", "HOLD": "판정 보류"}
+# 토지이용계획으로 확인하는 법령 항목. 하나라도 비면 '설치 불가'가 숨어 있을 수 있다.
+LEGAL_ITEMS = {1, 2, 3, 4, 5, 6, 10}
+GRID_ITEM = 12  # 한전 연계정보 API가 없어 항상 미판정
 NO_LAND_USE = "토지이용계획(VWorld)을 받지 못해 판정하지 않았습니다(미판정)."
 REGIONAL_PASS = ("경기기후플랫폼 규제 레이어와 겹치지 않습니다.", "경기 상수원보호구역 레이어와 겹치지 않습니다.",
                  "토지이용계획확인서로 보호구역 여부를 확인하세요.")
@@ -633,6 +637,24 @@ def _soften_shore_for_floating(items):
         row["needs_manual_check"] = list(dict.fromkeys(row.get("needs_manual_check", []) + ["육상 시설(계류·전기실) 위치"]))
 
 
+def _overall(overall, unjudged, total, scope_note, land_status):
+    """(종합 등급, 표시 문구, 보류 이유). 못 본 항목이 있으면 '문제 없음'이라고 하지 않는다."""
+    count = f" · 미판정 {len(unjudged)}개 항목" if unjudged else ""
+    if scope_note.startswith("확인 필요") or overall in ("BLOCK", "COND", "CONSULT"):
+        return overall, (scope_note or LABELS[overall]) + count, ""
+    if len(unjudged) == total:
+        return "HOLD", (scope_note or LABELS["HOLD"]) + count, "이 위치는 판정할 자료가 없습니다."
+    missing = [number for number in unjudged if number != GRID_ITEM]
+    if set(missing) & LEGAL_ITEMS or (missing and overall != "CHECK"):
+        why = {"unconfigured": "토지이용계획(VWorld)이 연결되지 않아", "error": "토지이용계획(VWorld)을 불러오지 못해"}.get(
+            land_status, "필요한 자료를 받지 못해")
+        return ("HOLD", f"{LABELS['HOLD']} · {total}개 항목 중 {len(unjudged)}개 미판정",
+                f"{why} 설치 가능 여부를 판단할 수 없습니다. 확인하지 못한 항목에 설치 불가 사유가 있을 수 있습니다.")
+    if overall == "PASS" and unjudged:
+        return overall, "확인한 항목은 문제 없음 · 계통연계 미판정", ""
+    return overall, LABELS[overall] + count, ""
+
+
 def review(target, site_type="floating", capacity_kw=None, project=None):
     project = project or {}
     geometry = target.get("geometry")
@@ -789,11 +811,12 @@ def review(target, site_type="floating", capacity_kw=None, project=None):
     if scope_note.startswith("확인 필요"):
         overall = "CHECK"  # 36판: 수상 규칙으로 판정하지 않고 종합 CHECK
     unjudged = [row["id"] for row in items if row["result"] == "UNJUDGED"]
+    overall, label, hold_reason = _overall(overall, unjudged, len(items), scope_note, land["status"])
     return {"as_of": AS_OF, "reviewed_on": datetime.now(ZoneInfo("Asia/Seoul")).date().isoformat(), "site_type": site_type,
             "area_m2": round(area, 1), "capacity_kw": capacity_kw,
             "place": {"province": province, "city": city, "basis": place_basis,
                       "ordinance": ordinance and {k: ordinance[k] for k in ("name", "tiers", "slope_limit_deg", "note", "floating_rule")}},
-            "overall": overall, "overall_label": (scope_note or LABELS[overall]) + (f" · 미판정 {len(unjudged)}개 항목" if unjudged else ""),
+            "overall": overall, "overall_label": label, "hold_reason": hold_reason,
             "unjudged": unjudged, "items": items,
             "disclaimer": DISCLAIMER, "source": SOURCE,
             "land_use": {key: value for key, value in land.items() if key != "point_parcel"},
