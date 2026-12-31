@@ -249,6 +249,8 @@ export type TeamV8 = {
   annual_kwh: number;
   annual_conservative_kwh: number | null;
   annual_optimistic_kwh: number | null;
+  /** 범위에 합친 모델 오차(표준편차 %). 없으면 날씨 변동만 반영한 예전 결과. */
+  model_error_pct?: number;
   periods: { period: string; energy_kwh: number }[];
   range_label: string;
   range_basis: string;
@@ -260,6 +262,8 @@ export type TeamV8 = {
     plants: number;
     weather: string;
     forecast_weather_validated: boolean;
+    /** 미래 기상으로 예측했을 때의 오차 %. 예전 결과에는 없다. */
+    forecast_weather_wape_pct?: number;
   };
   monthly: { period: string; month: number; energy_kwh: number; conservative_kwh: number; optimistic_kwh: number; tilt: number; years: number[] }[];
 };
@@ -406,6 +410,9 @@ export type Result = {
       total: number;
       per_kw: number;
       annual_om: number;
+      annual_rent?: number;
+      /** 0원으로 남아 사업성을 높게 보이게 하는 항목 안내 */
+      gaps?: string[];
       replacement_cost: number;
       replacement_year: number;
     };
@@ -482,6 +489,8 @@ export type Run = {
   snapshot: { project: Project; candidate: Candidate; design: Design };
   result: Result | null;
   error: string | null;
+  /** 비교용으로 공통 기준에 맞춘 경우, 원래 쓰던 발전량 모델 이름 */
+  alignedFrom?: string;
 };
 export type Workspace = {
   project: Project;
@@ -572,6 +581,8 @@ export type Catalog = {
     costs: Settings;
     finance: FinanceSettings;
   };
+  /** 지상·건축물 구조물 단가의 시작값(견적 가정) */
+  structure_per_kw?: number;
   inverters?: CatalogInverter[];
   modules: (CatalogSource & {
     id: string;
