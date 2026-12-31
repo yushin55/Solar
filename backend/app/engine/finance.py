@@ -48,7 +48,7 @@ def sale_price(finance):
     """KRW/kWh for exported energy. REC inputs are KRW/REC (1 MWh) × weight."""
     mode = finance.get("sale_mode", "fixed")
     if mode == "fixed":
-        return number(finance, "fixed_price", default=150)
+        return number(finance, "fixed_price", default=150, minimum=0)
     if mode == "smp_rec":
         return number(finance, "smp_price", default=100, minimum=0) + number(
             finance, "rec_price", default=70000, minimum=0) / 1000 * number(finance, "rec_weight", default=1, minimum=0)
