@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 import type { Polygon, SiteType } from "./types";
 
-type Grade = "BLOCK" | "COND" | "CONSULT" | "CHECK" | "INFO" | "PASS" | "UNJUDGED";
+type Grade = "BLOCK" | "COND" | "CONSULT" | "CHECK" | "INFO" | "PASS" | "UNJUDGED" | "HOLD";
 type Basis = { law: string; article: string; url: string };
 type Item = {
   id: number; name: string; result: Grade; label: string; reason: string; legal_basis: Basis[];
@@ -14,7 +14,7 @@ type LandUse = {
   parcels?: { pnu: string; jibun: string | null; category: string | null }[]; parcel_count?: number;
 };
 type Review = {
-  overall: Grade; overall_label: string; items: Item[]; disclaimer: string; source: string; as_of: string;
+  overall: Grade; overall_label: string; hold_reason?: string; items: Item[]; disclaimer: string; source: string; as_of: string;
   area_m2: number; place: { province: string | null; city: string | null; basis: string };
   land_use?: LandUse;
   connections: { gyeonggi_layers: string | null; vworld: string | boolean; law_api: boolean };
@@ -61,19 +61,11 @@ function LandUsePanel({ land }: { land?: LandUse }) {
   </details>;
 }
 
-export default function SitingReview({ target }: { target: SitingTarget }) {
+/** 부지의 입지 1차 판정을 불러온다. */
+function useReview(target: SitingTarget, capacityKw: number | null) {
   const [review, setReview] = useState<Review | null>(null);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
-  // 9번(발전사업 허가권자)은 설비용량으로 정해진다. 설계안 용량을 기본으로 쓰고, 여기서 바꿔 볼 수 있다.
-  const planned = target.capacityKw && target.capacityKw > 0 ? Math.round(target.capacityKw * 10) / 10 : null;
-  const [capacityText, setCapacityText] = useState(planned != null ? String(planned) : "");
-  const [capacityKw, setCapacityKw] = useState<number | null>(planned);
-  useEffect(() => { setCapacityText(planned != null ? String(planned) : ""); setCapacityKw(planned); }, [planned]);
-  const applyCapacity = () => {
-    const value = Number(capacityText.replace(/,/g, ""));
-    setCapacityKw(capacityText.trim() && Number.isFinite(value) && value > 0 ? value : null);
-  };
   const signature = JSON.stringify({ ...target, capacityKw });
   useEffect(() => {
     const controller = new AbortController();
@@ -91,6 +83,49 @@ export default function SitingReview({ target }: { target: SitingTarget }) {
       .catch((e) => { if (!controller.signal.aborted) setError(e.message); });
     return () => controller.abort();
   }, [signature, retry]);
+  return { review, error, retry: () => setRetry((n) => n + 1) };
+}
+
+/** 종합 판정 카드. 지도와 보고서가 같은 카드를 쓴다. */
+function Overall({ review }: { review: Review }) {
+  return <div className={`siting-overall grade-${review.overall}`}>
+    <span className="grade-chip">{review.overall === "HOLD" ? "보류" : review.overall}</span>
+    <strong>{review.overall_label}</strong>
+    {review.hold_reason && <p className="siting-hold">{review.hold_reason}</p>}
+    <small>{review.place.province || "시·도 미확인"} {review.place.city || ""} · {review.place.basis} · 부지 {Math.round(review.area_m2).toLocaleString()} m²</small>
+  </div>;
+}
+
+/** 보고서 결론 바로 아래의 입지 판정 요약. 사업성이 좋아도 설치 가능 여부는 따로 읽게 한다. */
+export function SitingVerdict({ target }: { target: SitingTarget }) {
+  const { review, error, retry } = useReview(target, target.capacityKw ?? null);
+  const names = (rows: Item[], withLabel = false) => rows.map((row) => (withLabel ? `${row.name}(${row.label})` : row.name)).join(", ");
+  const limits = review?.items.filter((row) => ["BLOCK", "COND", "CONSULT"].includes(row.result)) ?? [];
+  const unjudged = review?.items.filter((row) => row.result === "UNJUDGED") ?? [];
+  return <section className="report-siting" aria-label="입지 판정" aria-live="polite">
+    <h3>입지 판정 (규제 1차 검토)</h3>
+    {error ? <p className="regulation-status unknown">입지 판정을 불러오지 못했습니다. 이 보고서만으로는 설치 가능 여부를 알 수 없습니다. ({error}){" "}
+      <button className="link-button" onClick={retry}>다시 시도</button></p>
+      : !review ? <p>입지 판정을 확인하는 중입니다. 처음에는 20초쯤 걸릴 수 있으니, 판정이 나온 뒤 인쇄하세요.</p> : <>
+        <Overall review={review} />
+        {limits.length > 0 && <p><b>제약이 확인된 항목 {limits.length}개:</b> {names(limits, true)}</p>}
+        {unjudged.length > 0 && <p><b>확인하지 못한 항목 {unjudged.length}개:</b> {names(unjudged)}</p>}
+        <p className="siting-disclaimer">위 결론은 사업성만 본 것이며 설치 가능 여부와는 별개입니다. {review.disclaimer} (판정 기준: {review.source.split(" · ")[0]})</p>
+      </>}
+  </section>;
+}
+
+export default function SitingReview({ target }: { target: SitingTarget }) {
+  // 9번(발전사업 허가권자)은 설비용량으로 정해진다. 설계안 용량을 기본으로 쓰고, 여기서 바꿔 볼 수 있다.
+  const planned = target.capacityKw && target.capacityKw > 0 ? Math.round(target.capacityKw * 10) / 10 : null;
+  const [capacityText, setCapacityText] = useState(planned != null ? String(planned) : "");
+  const [capacityKw, setCapacityKw] = useState<number | null>(planned);
+  useEffect(() => { setCapacityText(planned != null ? String(planned) : ""); setCapacityKw(planned); }, [planned]);
+  const applyCapacity = () => {
+    const value = Number(capacityText.replace(/,/g, ""));
+    setCapacityKw(capacityText.trim() && Number.isFinite(value) && value > 0 ? value : null);
+  };
+  const { review, error, retry } = useReview(target, capacityKw);
 
   return <div className="siting-review" aria-live="polite">
     <div className="rank-head"><h4>입지 1차 판정</h4><span>법령·조례 12개 항목</span></div>
@@ -100,13 +135,9 @@ export default function SitingReview({ target }: { target: SitingTarget }) {
       <button type="submit" className="btn">반영</button>
       <small>{capacityKw ? (capacityKw > 3000 ? "3,000 kW 초과 → 장관(전기위원회) 허가" : "3,000 kW 이하 → 시·도지사 허가") : "입력하면 9번 허가권자를 안내합니다"}</small>
     </form>
-    {error ? <p className="regulation-status unknown">판정 미확인 · {error} <button className="link-button" onClick={() => setRetry((n) => n + 1)}>다시 시도</button></p>
+    {error ? <p className="regulation-status unknown">판정 미확인 · {error} <button className="link-button" onClick={retry}>다시 시도</button></p>
       : !review ? <p className="rank-note">주변 주택·경사도·조례 기준을 확인하는 중… (처음엔 20초 정도 걸릴 수 있어요)</p> : <>
-        <div className={`siting-overall grade-${review.overall}`}>
-          <span className="grade-chip">{review.overall}</span>
-          <strong>{review.overall_label}</strong>
-          <small>{review.place.province || "시·도 미확인"} {review.place.city || ""} · {review.place.basis} · 부지 {Math.round(review.area_m2).toLocaleString()} m²</small>
-        </div>
+        <Overall review={review} />
         <p className="siting-disclaimer">{review.disclaimer}</p>
         <ol className="siting-items">
           {review.items.map((row) => <li key={row.id} className={`grade-${row.result}`}>
