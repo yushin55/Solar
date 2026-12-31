@@ -145,6 +145,10 @@ class SolarEstimateRequest(StrictModel):
     equipment: Equipment | None = None
 
 
+# 지상·건축물 구조물 단가의 시작값. 공인 단가가 아니라 0원으로 빠지는 것을 막기 위한 견적 가정이다.
+STRUCTURE_PER_KW = 150000
+
+
 class Costs(StrictModel):
     """가이드라인 ④개략공사비. 모듈·인버터는 가이드라인 단가, 나머지는 사용자 견적 가정."""
     float_per_kw: NonNegative = 300000
@@ -156,6 +160,9 @@ class Costs(StrictModel):
     civil: NonNegative = 70000000
     design_permitting: NonNegative = 50000000
     grid_connection: NonNegative = 60000000
+    # 0 = 자기 소유로 가정. 결과 화면과 보고서에 확인 문구를 표시한다.
+    land_cost: NonNegative = 0
+    annual_rent: NonNegative = 0
     annual_om_per_kw: NonNegative = 27000
     replacement_year: int = Field(default=12, ge=1, le=50)
     module_unit_price: NonNegative = 0
@@ -168,8 +175,8 @@ class Finance(StrictModel):
     discount_pct: float = Field(default=4.5, ge=0, le=50)
     degradation_pct: float = Field(default=0.5, ge=0, le=20)
     sale_mode: Literal["fixed", "smp_rec"] = "fixed"
-    # 사용자가 정하는 판매단가: 상·하한 없이 입력(유한한 값만)
-    fixed_price: float = 150
+    # 사용자가 정하는 판매단가: 0 이상이면 상한 없이 입력
+    fixed_price: NonNegative = 150
     smp_price: NonNegative = 100
     rec_price: NonNegative = 60000
     rec_weight: float = Field(default=1, ge=0, le=10)
@@ -182,7 +189,7 @@ class Finance(StrictModel):
     loan_rate_pct: float = Field(default=4.5, ge=0, le=50)
     loan_years: int = Field(default=10, ge=1, le=50)
     grace_years: int = Field(default=0, ge=0, le=20)
-    price_scenarios: list[float] = Field(default_factory=list, max_length=6)
+    price_scenarios: list[NonNegative] = Field(default_factory=list, max_length=6)
 
     @field_validator("stress_pcts")
     @classmethod
@@ -216,8 +223,12 @@ def defaults(site_type=None):
                                         "vmp_v", "voc_v", "voltage_temp_coeff_pct", "gamma_pdc")
            if key in module})
     if site_type != "floating":
-        values["costs"].update(float_per_kw=0, mooring_per_kw=0)
+        values["costs"].update(float_per_kw=0, mooring_per_kw=0, structure_per_kw=STRUCTURE_PER_KW)
     return values
+
+
+class ComparisonRequest(StrictModel):
+    run_ids: list[str] = Field(min_length=1, max_length=300)
 
 
 class SitingReviewRequest(StrictModel):
