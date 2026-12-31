@@ -60,10 +60,10 @@ def test_range_comes_from_whole_past_periods(stations):
     totals = [row["energy_kwh"] for row in result["periods"]]
     assert len(totals) >= team_v8.MIN_PERIODS
     assert all(" ~ " in row["period"] for row in result["periods"])
-    assert result["annual_conservative_kwh"] == pytest.approx(np.percentile(totals, 10))
-    assert result["annual_optimistic_kwh"] == pytest.approx(np.percentile(totals, 90))
+    assert result["weather_conservative_kwh"] == pytest.approx(np.percentile(totals, 10))
+    assert result["weather_optimistic_kwh"] == pytest.approx(np.percentile(totals, 90))
     assert result["annual_conservative_kwh"] < result["annual_kwh"] < result["annual_optimistic_kwh"]
-    assert result["range_label"] == "과거 관측소 기상으로 시뮬레이션한 신규 후보지의 12개월 예상 발전량 범위"
+    assert result["range_label"] == "과거 관측소 기상 변동과 모델 오차를 합친 신규 후보지의 12개월 예상 발전량 범위"
 
 
 def test_seasonal_tilts_and_shading(stations):
