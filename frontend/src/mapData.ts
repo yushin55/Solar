@@ -151,7 +151,8 @@ export function designInputSignature(design: Design): string {
     candidate_id: design.candidate_id,
     name: design.name,
     equipment: design.equipment,
-    costs: design.costs,
+    // 나중에 생긴 비용 항목은 0원으로 보고, 예전 결과를 '조건 변경'으로 잘못 표시하지 않는다.
+    costs: { land_cost: 0, annual_rent: 0, ...design.costs },
     finance: design.finance,
   });
 }
@@ -330,12 +331,16 @@ export type SiteRanking = {
   /** 1 is the best analysed site; null until a current result exists. */
   rank: number | null;
   stale: boolean;
+  /** 다른 후보지와 발전량 기준을 맞추지 못해 순위에서 뺀 결과 */
+  unmatched?: boolean;
 };
 /** Rank saved sites by their best current design (highest B/C, then NPV). */
 export function rankCandidates(
   candidates: Candidate[],
   designs: Design[],
   runs: Run[],
+  /** 발전량 모델이 섞였을 때: 공통 기준으로 바꾸는 함수와 맞추지 못한 결과 */
+  common?: { align: (run: Run) => Run; unmatched: Record<string, string> },
 ): SiteRanking[] {
   const rows = candidates.map((candidate) => {
     let best: { design: Design; run: Run } | null = null;
@@ -364,7 +369,9 @@ export function rankCandidates(
         stale = true;
         continue;
       }
-      if (!best || compareRuns(run, best.run) < 0) best = { design, run };
+      const aligned = common ? common.align(run) : run;
+      const swap = best && (common?.unmatched[best.run.id] ? 1 : 0) - (common?.unmatched[run.id] ? 1 : 0);
+      if (!best || swap! > 0 || (swap === 0 && compareRuns(aligned, best.run) < 0)) best = { design, run: aligned };
     }
     return {
       candidate,
@@ -373,13 +380,14 @@ export function rankCandidates(
       grade: gradeOf(best?.run.result),
       rank: null as number | null,
       stale: !best && stale,
+      unmatched: !!best && !!common?.unmatched[best.run.id],
     };
   });
   const analysed = rows
-    .filter((r) => r.run)
+    .filter((r) => r.run && !r.unmatched)
     .sort((a, b) => compareRuns(a.run!, b.run!));
   analysed.forEach((r, i) => (r.rank = i + 1));
-  return [...analysed, ...rows.filter((r) => !r.run)];
+  return [...analysed, ...rows.filter((r) => !r.run || r.unmatched)];
 }
 function compareRuns(a: Run, b: Run): number {
   const ea = a.result!.economics,
