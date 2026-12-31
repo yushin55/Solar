@@ -10,8 +10,9 @@
       "args": [
         "app.main:app",
         "--host", "127.0.0.1",
-        "--port", "8000",
-        "--reload"
+        "--port", "8001",
+        "--reload",
+        "--reload-dir", "app"
       ],
       "cwd": "${workspaceFolder}/backend",
       "console": "integratedTerminal",
