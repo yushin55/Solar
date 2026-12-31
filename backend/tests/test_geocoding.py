@@ -179,3 +179,35 @@ def test_api_validation_and_response_contract(tmp_path):
             assert all(math.isfinite(value) for value in row["bbox"])
     finally:
         repository.close()
+
+
+def upstream(name, rank):
+    return {**UPSTREAM_ROW, "display_name": name, "place_rank": rank}
+
+
+def test_road_address_is_retried_in_osm_order(monkeypatch):
+    monkeypatch.setenv("GEOCODING_PROVIDER", "nominatim")
+    monkeypatch.setattr(geocoding.time, "sleep", lambda seconds: None)
+    asked = []
+
+    def answer(query):
+        asked.append(query)
+        return [upstream("241, 효원로, 수원시, 경기도", 30), upstream("241, 효원로, 다른시", 30)] if query == "효원로 241, 수원시" else []
+
+    monkeypatch.setattr(geocoding, "_request_upstream", answer)
+    result = geocoding.search_places("경기도 수원시 팔달구 효원로 241")
+    assert asked == ["경기도 수원시 팔달구 효원로 241", "효원로 241, 수원시"]
+    assert [row["label"] for row in result["results"]] == ["241, 효원로, 수원시, 경기도"]
+    assert result["results"][0]["kind"] == "place" and result["warning"] is None
+
+
+def test_address_without_building_number_match_is_only_an_area(monkeypatch):
+    monkeypatch.setenv("GEOCODING_PROVIDER", "nominatim")
+    monkeypatch.setattr(geocoding.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(geocoding.placesearch, "search", lambda *args: pytest.fail("번호 주소는 지도 이름으로 찾지 않는다"))
+    monkeypatch.setattr(geocoding, "_request_upstream", lambda query: [upstream("인계동, 수원시", 16)])
+    result = geocoding.search_places("수원시 인계동 1111")
+    assert result["results"][0]["kind"] == "region" and "번지" in result["warning"]
+    monkeypatch.setattr(geocoding, "_request_upstream", lambda query: [])
+    fallback = geocoding.search_places("수원시 없는로 9")
+    assert fallback["results"][0]["label"] == "경기도 수원시" and "정확한 주소를 찾지 못해" in fallback["warning"]
