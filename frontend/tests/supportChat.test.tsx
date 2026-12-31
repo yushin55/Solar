@@ -243,3 +243,22 @@ it("keeps conversations per project so they can be continued, reopened, or delet
   fireEvent.click(screen.getByRole("button", { name: "‘다른 주제’ 대화 삭제" }));
   expect(loadChats("p").map(chat => chat.title)).toEqual(["첫 질문"]);
 });
+
+it("tells the chatbot which site is open, preferring one just picked on the map", async () => {
+  const picked = { name: "운동장", latitude: 37.26, longitude: 127.03, site_type: "land" as const,
+    geometry: { type: "Polygon" as const, coordinates: [[[127, 37], [127.1, 37], [127.1, 37.1], [127, 37]] as [number, number][]] } };
+  let site: typeof picked | null = null;
+  render(<SupportChat open screen="step6" title="" target={{ ...target, pickedSite: () => site }} onClose={vi.fn()} />);
+  vi.mocked(api).mockResolvedValue({ answer: "확인된 위험입니다.", source: "site" });
+  const ask = async (count: number) => {
+    fireEvent.change(screen.getByLabelText("챗봇 질문"), { target: { value: "이 후보지 위험은?" } });
+    fireEvent.click(screen.getByRole("button", { name: "보내기" }));
+    await waitFor(() => expect(screen.getAllByText("열린 후보지 검토").length).toBe(count));
+    return JSON.parse(String(vi.mocked(api).mock.calls[count - 1][1]?.body));
+  };
+  expect(await ask(1)).toMatchObject({ candidate_id: "old-site", design_id: "old-design" });
+  site = picked;
+  const second = await ask(2);
+  expect(second.site).toEqual(picked);
+  expect(second.candidate_id).toBeUndefined();
+});
