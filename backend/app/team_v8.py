@@ -10,8 +10,9 @@
 * 관측소 선택: 같은 달 자료가 ``min_history_years`` (기본 10)년 이상인 가장
   가까운 관측소. 원본 기본값(3)은 최근 관측을 시작한 관측소를 골라 몇 년치
   평균만 쓰게 된다.
-* 예상 범위: 후보지 설비를 고정하고 과거 12개월 기상을 기간별로 넣어 기간마다
-  12개월 발전량을 하나씩 구한 뒤, 그 분포의 P90(보수적)~P10(낙관적)을 보여 준다.
+* 예상 범위: 후보지 설비를 고정하고 과거 12개월 기상을 기간별로 넣은 결과의 변동에,
+  발전소 단위 분리 검증에서 나온 모델 오차를 합쳐 P90(보수적)~P10(낙관적)을 보여 준다.
+  검증은 실제 관측 기상으로 했으므로 모델 오차와 날씨 변동은 서로 독립으로 보고 제곱합으로 더한다.
 """
 
 import json
@@ -36,7 +37,9 @@ SEASON_OF = {month: season for season, months in
              {"spring": (3, 4, 5), "summer": (6, 7, 8), "autumn": (9, 10, 11), "winter": (12, 1, 2)}.items()
              for month in months}
 MIN_PERIODS = 5  # 범위를 보여 줄 최소 기간 수
-RANGE_LABEL = "과거 관측소 기상으로 시뮬레이션한 신규 후보지의 12개월 예상 발전량 범위"
+RANGE_LABEL = "과거 관측소 기상 변동과 모델 오차를 합친 신규 후보지의 12개월 예상 발전량 범위"
+Z90 = 1.2816  # 정규분포에서 하위 10%까지의 거리(표준편차 배수)
+WAPE_TO_STD = (np.pi / 2) ** .5  # 정규분포 오차의 평균 절대값 → 표준편차
 
 
 @lru_cache(maxsize=1)
@@ -141,6 +144,35 @@ def _station(model, latitude, longitude, cutoff):
     return None
 
 
+def _band(weather_std, mean, wape_pct):
+    """날씨 변동과 모델 오차를 합친 (P90, P10)."""
+    spread = Z90 * float(np.hypot(weather_std, mean * wape_pct / 100 * WAPE_TO_STD))
+    return max(mean - spread, 0.), mean + spread
+
+
+def with_model_error(result):
+    """연간 범위에 모델 오차를 더한다. 이 처리가 없던 때 저장한 결과에도 쓸 수 있다."""
+    totals = np.array([row["energy_kwh"] for row in result["periods"]])
+    if len(totals) < MIN_PERIODS:
+        return {**result, "annual_conservative_kwh": None, "annual_optimistic_kwh": None,
+                "range_basis": "기간이 적어 범위를 계산하지 않았습니다."}
+    wape = result["validation"]["annual_wape_pct"]
+    low, high = _band(totals.std(ddof=1), result["annual_kwh"], wape)
+    weather_low, weather_high = (float(np.percentile(totals, q)) for q in (10, 90))
+    return {**result, "annual_conservative_kwh": low, "annual_optimistic_kwh": high, "range_label": RANGE_LABEL,
+            "weather_conservative_kwh": weather_low, "weather_optimistic_kwh": weather_high,
+            "model_error_pct": wape * WAPE_TO_STD,
+            "range_basis": (f"과거 관측소 기상 {len(totals)}개 기간(연속 12개월)의 변동과 모델 오차(발전소 "
+                            f"{result['validation']['plants']}곳 분리 검증, 연간 WAPE {wape:.1f}% → 표준편차 {wape * WAPE_TO_STD:.1f}%)를 "
+                            f"합친 P90(보수적)~P10(낙관적). 날씨 변동만 보면 {weather_low / 1000:,.0f}~{weather_high / 1000:,.0f} MWh")}
+
+
+def low_case(result):
+    """발전량 감소 점검에 쓸 (이름, 비율). 범위가 없으면 None."""
+    low = result.get("annual_conservative_kwh")
+    return ("보수적 예상 P90", low / result["annual_kwh"]) if low is not None and result["annual_kwh"] else None
+
+
 def forecast(latitude, longitude, capacity_kw, tilt, azimuth, seasonal_tilts=None, factor=1., as_of=None):
     """다음 달부터 12개월 예측. 자료나 조건이 맞지 않으면 None."""
     model = forecaster()
@@ -161,6 +193,7 @@ def forecast(latitude, longitude, capacity_kw, tilt, azimuth, seasonal_tilts=Non
               for value in sorted(set(tilt_of.values()))}
 
     monthly, by_period = [], {}
+    monthly_wape = spec()["validation"]["monthly_wape_pct"]
     for month in months:
         history = analogs[month.month]
         weather = np.stack([row.for_target(month.days_in_month) for row in history])
@@ -168,9 +201,10 @@ def forecast(latitude, longitude, capacity_kw, tilt, azimuth, seasonal_tilts=Non
         energy = v8._daily_kwh(capacity_kw, weather, ratio, model.coefficients).sum(axis=1) * factor
         for row, value in zip(history, energy):
             by_period.setdefault(month.year - row.year, {})[str(month)] = float(value)
+        low, high = _band(energy.std(ddof=1) if len(energy) > 1 else 0., float(energy.mean()), monthly_wape)
         monthly.append({
             "period": str(month), "month": month.month, "energy_kwh": float(energy.mean()),
-            "conservative_kwh": float(np.percentile(energy, 10)), "optimistic_kwh": float(np.percentile(energy, 90)),
+            "conservative_kwh": low, "optimistic_kwh": high,
             "temp_air": float(weather[..., 0].mean()), "ghi_kwh_m2": float(weather[..., 1].sum(axis=1).mean()),
             "precip_mm": float(weather[..., 2].sum(axis=1).mean()), "sunshine_ratio": float(weather[..., 3].mean()),
             "tilt": tilt_of[month.month], "years": [row.year for row in history],
@@ -183,11 +217,9 @@ def forecast(latitude, longitude, capacity_kw, tilt, azimuth, seasonal_tilts=Non
             first = months[0] - 12 * shift
             periods.append({"period": f"{first} ~ {first + 11}", "energy_kwh": sum(values.values())})
     annual = sum(row["energy_kwh"] for row in monthly)
-    totals = np.array([row["energy_kwh"] for row in periods])
-    has_range = len(totals) >= MIN_PERIODS
     model_spec = spec()
     lat, lon = model.station_coords[station_id]
-    return {
+    return with_model_error({
         "model": model_spec["id"], "model_label": model_spec["label"], "formula": model_spec["formula"],
         "terms": model_spec["terms"], "coefficients": model_spec["coefficients"], "fitted_on": model_spec["fitted_on"],
         "source": model_spec["source"], "validation": model_spec["validation"], "limits": model_spec["limits"],
@@ -196,10 +228,5 @@ def forecast(latitude, longitude, capacity_kw, tilt, azimuth, seasonal_tilts=Non
                     "latitude": lat, "longitude": lon, "min_history_years": model.min_history_months,
                     "latest_day": max(row.end for rows in analogs.values() for row in rows).isoformat()},
         "annual_kwh": annual,
-        "annual_conservative_kwh": float(np.percentile(totals, 10)) if has_range else None,
-        "annual_optimistic_kwh": float(np.percentile(totals, 90)) if has_range else None,
-        "periods": periods, "range_label": RANGE_LABEL,
-        "range_basis": (f"과거 관측소 기상 {len(periods)}개 기간(연속 12개월)을 후보지 설비에 넣은 결과의 "
-                        "P90(보수적)~P10(낙관적)" if has_range else "기간이 적어 범위를 계산하지 않았습니다."),
-        "monthly": monthly,
-    }
+        "periods": periods, "range_label": RANGE_LABEL, "monthly": monthly,
+    })
