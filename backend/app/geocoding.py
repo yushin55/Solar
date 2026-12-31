@@ -195,6 +195,57 @@ def _parse_upstream(rows):
     return results
 
 
+ROAD_ADDRESS = re.compile(r"([가-힣A-Za-z0-9·.]+(?:대로|로|길)(?:\s*\d+번?길)?)\s*(\d+(?:-\d+)?)(?!\s*번?길|\d)")
+LOT_ADDRESS = re.compile(r"[가-힣0-9]+(?:동|리|읍|면|가)\s*(?:산\s*)?\d+(?:-\d+)?(?:번지)?\s*$")
+APPROXIMATE = "건물번호·번지까지는 지도 자료에 없어 가까운 도로나 동 위치를 보여 줍니다. 정확한 지점은 지도를 확대해 직접 고르세요."
+
+
+def _numbered(query):
+    return bool(ROAD_ADDRESS.search(query) or LOT_ADDRESS.search(query))
+
+
+def _attempts(query):
+    """OSM 주소는 '도로명 번호, 시' 순서를 더 잘 찾는다. (검색어, 결과에 있어야 할 시·군 이름)"""
+    attempts, road = [(query, None)], ROAD_ADDRESS.search(query)
+    if road:
+        city = next((word for word in query[:road.start()].split() if re.search(r"[가-힣]{2,}(?:시|군)$", word)), None)
+        short = f"{road[1]} {road[2]}"
+        attempts += [(f"{short}, {city}", city)] if city else []
+        attempts += [(short, city)] if short != query else []
+    return attempts
+
+
+def _wait_turn():
+    global _last_request_at
+    if _last_request_at is not None:
+        delay = 1.0 - (time.monotonic() - _last_request_at)
+        if delay > 0:
+            time.sleep(delay)
+    _last_request_at = time.monotonic()
+
+
+def _search_nominatim(query):
+    """(결과, 안내). 건물까지 찾지 못한 번호 주소는 대략 위치(region)로만 돌려준다."""
+    approximate = []
+    for attempt, city in _attempts(query):
+        _wait_turn()
+        try:
+            rows = _request_upstream(attempt)
+        except (httpx.HTTPError, ValueError):
+            if attempt == query:
+                raise
+            break
+        if city:
+            rows = [row for row in rows if city in str(row.get("display_name", ""))]
+        if not _numbered(query):
+            return _parse_upstream(rows), None
+        exact = [row for row in rows if (row.get("place_rank") or 0) >= 28]
+        if exact:
+            return _parse_upstream(exact), None
+        approximate = approximate or _parse_upstream(rows)
+    return [{**row, "kind": "region"} for row in approximate], APPROXIMATE if approximate else None
+
+
 def search_places(query, view=None):
     """Search on explicit submit, then look up mapped names when no exact place was found.
 
@@ -203,6 +254,8 @@ def search_places(query, view=None):
     result = _search(query)
     if any(row["kind"] == "place" for row in result["results"]):
         return result
+    if result["provider"] in ("nominatim", "kakao") and _numbered(query):
+        return result  # 번호 주소는 지도 이름으로 다시 찾아도 나오지 않는다
     regions = [row for row in result["results"] if row["kind"] == "region"]
     place_query = " ".join(query.split())
     province, _, remainder = place_query.partition(" ")
@@ -222,7 +275,6 @@ def search_places(query, view=None):
 
 
 def _search(query):
-    global _last_request_at
     query = " ".join(query.split())
     if not 2 <= len(query) <= 120:
         raise ValueError("검색어를 2~120자로 입력하세요.")
@@ -253,15 +305,13 @@ def _search(query):
         if cached and cached[0] > current:
             _cache.move_to_end(cache_key)
             return copy.deepcopy(cached[1])
-        if _last_request_at is not None and provider == "nominatim":
-            delay = 1.0 - (current - _last_request_at)
-            if delay > 0:
-                time.sleep(delay)
-        _last_request_at = time.monotonic()
         try:
-            matches = (_parse_kakao(_request_kakao(query)) if provider == "kakao"
-                       else _parse_upstream(_request_upstream(query)))
-            result = _response(matches, provider, None if matches else "검색 결과가 없습니다. 시·군 이름이나 다른 주소로 검색하세요.")
+            matches, note = ((_parse_kakao(_request_kakao(query)), None) if provider == "kakao"
+                             else _search_nominatim(query))
+            if matches or not suggestions:
+                result = _response(matches, provider, note if matches else "검색 결과가 없습니다. 시·군 이름이나 다른 주소로 검색하세요.")
+            else:
+                result = _response(suggestions, provider, "정확한 주소를 찾지 못해 시·군 위치를 보여 줍니다. 지도를 확대해 부지를 직접 고르세요.")
             ttl = CACHE_TTL
         except (httpx.HTTPError, ValueError, TypeError):
             result = _response(suggestions, warning="외부 주소 검색에 연결할 수 없습니다. 내장 지역 결과를 표시합니다. 잠시 후 다시 검색하거나 시·군 이름으로 검색하세요.")
