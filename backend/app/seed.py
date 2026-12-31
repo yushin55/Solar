@@ -10,8 +10,8 @@ import glob
 import json
 import os
 
-from . import kwater
-from .schemas import CandidateCreate, DesignCreate
+from . import kwater, stations
+from .schemas import STRUCTURE_PER_KW, CandidateCreate, DesignCreate
 from .waterbodies import ATTRIBUTION, _cache_dir
 
 RESERVOIRS = ["예당저수지", "탑정호"]
@@ -24,6 +24,29 @@ def _cached_water(name):
                 if row.get("name") == name:
                     return row
     return None
+
+
+def repair_demo_sites(repo, now):
+    """지도에서 잘못 옮겨진 예시 저수지를 OSM 수면 위치로 되돌린다(한 번만).
+
+    예시로 만든 후보지 중 출처의 OSM 번호는 그대로인데 위치만 3km 넘게 벗어난 것만 고친다.
+    """
+    if repo.get("meta", "demo_sites_v1"):
+        return []
+    waters = {name: _cached_water(name) for name in RESERVOIRS}
+    if not all(waters.values()):
+        return []  # 비교할 원본 경계가 없으면 다음 시작 때 다시 확인한다
+    fixed = []
+    for candidate in repo.list("candidates", demo=True):
+        water = next((row for row in waters.values() if row["id"] in (candidate.get("source") or "")), None)
+        if not water or stations.distance_km(candidate["latitude"], candidate["longitude"],
+                                             water["latitude"], water["longitude"]) <= 3:
+            continue
+        candidate.update(latitude=water["latitude"], longitude=water["longitude"], geometry=water["geometry"], updated_at=now)
+        repo.put("candidates", candidate)
+        fixed.append(candidate["id"])
+    repo.put("meta", {"id": "demo_sites_v1", "created_at": now, "fixed": fixed})
+    return fixed
 
 
 def seed_candidates():
@@ -52,6 +75,6 @@ def seed_candidates():
                                    module_power_w=480, module_width_m=1.043, module_height_m=2.275,
                                    module_price=230400, module_count=round(plant["capacity_kw"] * 1000 / 480),
                                    purpose="sale")
-        design["costs"].update(float_per_kw=0, mooring_per_kw=0)
+        design["costs"].update(float_per_kw=0, mooring_per_kw=0, structure_per_kw=STRUCTURE_PER_KW)
         result.append((candidate, [design]))
     return result
