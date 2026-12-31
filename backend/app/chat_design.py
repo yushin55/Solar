@@ -3,6 +3,7 @@ from typing import Literal
 
 from pydantic import Field, ValidationError
 
+from .input_errors import korean
 from .chat_import import HEADINGS, SITE_TYPES, parse_cell
 from .engine import guideline, siting
 from .engine.analysis import _layout, capacity_plan
@@ -88,7 +89,7 @@ def build(repo, project_id, payload):
     try:
         design = DesignCreate(name=name, candidate_id=candidate["id"], **settings).model_dump()
     except ValidationError as error:
-        raise ValueError("요청한 값으로 설계를 만들 수 없습니다: " + "; ".join(e["msg"] for e in error.errors())[:300]) from error
+        raise ValueError("요청한 값으로 설계를 만들 수 없습니다: " + " ".join(e["msg"] for e in korean(error.errors()))[:300]) from error
 
     asked = set(values)
     tag = lambda key, reason: " (요청값)" if key in asked else f" ({reason})" if reason else ""  # noqa: E731
