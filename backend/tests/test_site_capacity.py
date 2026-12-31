@@ -61,8 +61,10 @@ def test_tiny_area_is_rejected_with_a_reason():
         capacity_plan(equipment, pitch)
 
 
-def test_user_sale_price_has_no_bounds():
-    assert Finance(fixed_price=-20).fixed_price == -20
+def test_user_sale_price_is_zero_or_more_without_upper_bound():
+    with pytest.raises(ValueError):
+        Finance(fixed_price=-20)
+    assert Finance(fixed_price=0).fixed_price == 0
     assert Finance(fixed_price=1e6).fixed_price == 1e6
     result = calculate_finance(1_000_000, 1e9, {"annual_om": 0}, {"fixed_price": 300, "years": 20}, "sale")
     assert result["total_revenue"] == pytest.approx(sum(row["revenue"] for row in result["cashflows"]))
@@ -89,7 +91,7 @@ def test_station_and_capacity_preview_endpoints(client):
     assert body["requested_modules"] == math.ceil(500000 / 440) and body["module"]["module_power_w"] == 440
     bad = client.post("/api/capacity-preview", json={"latitude": 36.79, "longitude": 127.0,
                                                       "equipment": {"site_area_m2": -1}})
-    assert bad.status_code == 422 and "site_area_m2" in bad.json()["detail"]
+    assert bad.status_code == 422 and "부지 면적" in bad.json()["detail"]
 
 
 def test_solarmarket_boundary_preview_matches_business_run(client, monkeypatch):
