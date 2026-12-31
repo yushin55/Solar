@@ -101,7 +101,32 @@ def capacity_plan(equipment, pitch, maximum=None):
 COST_CATEGORY = {"module": "설비(모듈)", "inverter": "설비(인버터)", "junction": "설비(접속반)",
                  "float": "부유체", "mooring": "계류장치", "structure": "구조물",
                  "electrical": "전기공사·자재", "cable": "케이블", "civil": "시공(토목)",
-                 "design": "설계·인허가", "grid": "계통연계"}
+                 "design": "설계·인허가", "grid": "계통연계", "land": "토지"}
+
+
+def cost_gaps(costs, floating, existing=False):
+    """0원으로 남아 사업성을 높게 보이게 하는 비용 항목 안내."""
+    if existing:  # 이미 지어진 발전소의 실적 재현
+        return []
+    gaps = []
+    if not floating and not costs.get("structure_per_kw"):
+        gaps.append("구조물비가 0원입니다. 지상·지붕 설치에도 구조물이 필요하므로 실제 B/C는 이보다 낮습니다. 4단계에서 견적 단가를 입력하세요.")
+    if not costs.get("land_cost") and not costs.get("annual_rent"):
+        what = "수면 점용·사용료" if floating else "토지·지붕 매입비와 임대료"
+        gaps.append(f"{what}가 0원입니다(자기 소유로 가정). 빌려 쓰는 부지라면 4단계에서 입력하세요.")
+    return gaps
+
+
+def stress_cases(annual, capex, operating, finance, purpose, low=None):
+    """발전량이 줄었을 때의 경제성. ``low``는 맨 앞에 둘 (이름, 비율)."""
+    cases = [(f"발전량 −{pct:g}%", 1 - pct / 100) for pct in finance.get("stress_pcts", [5, 10])]
+    rows = []
+    for label, factor in ([low] if low else []) + cases:
+        case = calculate_finance(annual * factor, capex, operating, finance, purpose)
+        rows.append({"label": label, "factor": factor, "annual_kwh": annual * factor, "bc": case["bc"],
+                     "npv": case["npv"], "irr_pct": case["irr_pct"],
+                     "required_price_per_kwh": case["required_price_per_kwh"]})
+    return rows
 
 
 def _apply_quotes(equipment, costs, inverter):
@@ -147,6 +172,9 @@ def _costs(equipment, costs, dc_kw, inverter, distance, floating):
         ("design", "설계·인허가", number(costs, "design_permitting", minimum=0), "총액", "사용자 견적 가정"),
         ("grid", "계통연계(한전 공사비)", number(costs, "grid_connection", minimum=0), "총액", "사용자 견적 가정"),
     ]
+    land = number(costs, "land_cost", default=0, minimum=0)
+    if land:
+        items.append(("land", "토지 매입비", land, "총액", "사용자 견적 가정"))
     rows = [{"key": key, "label": label, "category": COST_CATEGORY.get(key, label), "amount": float(amount),
              "basis": basis, "source": source} for key, label, amount, basis, source in items]
     return rows, sum(row["amount"] for row in rows)
@@ -292,7 +320,7 @@ def run_analysis(snapshot):
             match = v8_month[row["month"]]
             item.update(v8_kwh=match["energy_kwh"], period=match["period"])
             if use_v8:
-                # 하한 = 보수적(P90), 상한 = 낙관적(P10): 과거 같은 달 기상별 결과의 분포
+                # 하한 = 보수적(P90), 상한 = 낙관적(P10): 과거 같은 달 기상 변동 + 모델 오차
                 item.update(p10_kwh=match["conservative_kwh"], p90_kwh=match["optimistic_kwh"],
                             precip_mm=match["precip_mm"])
         item["energy_kwh"] = (item["v8_kwh"] if use_v8 else item["team_kwh"] if use_team
@@ -304,22 +332,17 @@ def run_analysis(snapshot):
     # ④ 개략공사비
     distance, distance_basis = connection_distance(candidate)
     breakdown, capex = _costs(equipment, costs, dc_kw, inverter, distance, floating)
-    operating = {"annual_om": dc_kw * number(costs, "annual_om_per_kw", minimum=0),
+    annual_om = dc_kw * number(costs, "annual_om_per_kw", minimum=0)
+    annual_rent = number(costs, "annual_rent", default=0, minimum=0)
+    gaps = cost_gaps(costs, floating, bool(candidate.get("reference_plant_id")))
+    operating = {"annual_om": annual_om + annual_rent,
                  "replacement_cost": inverter["cost"], "replacement_year": costs.get("replacement_year", 12)}
 
     # ⑤ 예상수익 · ⑥ 재무성 분석
     economics = calculate_finance(annual, capex, operating, finance, purpose)
-    stress = []
-    cases = [(f"발전량 −{pct:g}%", 1 - pct / 100) for pct in finance.get("stress_pcts", [5, 10])]
-    if use_v8 and v8["annual_conservative_kwh"]:
-        cases.insert(0, ("보수적 예상 P90", v8["annual_conservative_kwh"] / v8["annual_kwh"]))
-    elif banded:
-        cases.insert(0, ("검증 하한 P10", banded["annual_p10_kwh"] / banded["annual_kwh"]))
-    for label, factor in cases:
-        case = calculate_finance(annual * factor, capex, operating, finance, purpose)
-        stress.append({"label": label, "factor": factor, "annual_kwh": annual * factor, "bc": case["bc"],
-                       "npv": case["npv"], "irr_pct": case["irr_pct"],
-                       "required_price_per_kwh": case["required_price_per_kwh"]})
+    low = team_v8.low_case(v8) if use_v8 else (
+        ("검증 하한 P10", banded["annual_p10_kwh"] / banded["annual_kwh"]) if banded else None)
+    stress = stress_cases(annual, capex, operating, finance, purpose, low)
     substitution = guideline.energy_substitution(annual)
     scenarios = _price_scenarios(annual, capex, operating, finance, purpose, economics)
     first_revenue = economics["first_year_revenue"]
@@ -375,7 +398,7 @@ def run_analysis(snapshot):
                 "strings": strings, "inverter": inverter, "grid": grid, "purpose": purpose,
             },
             "costs": {"items": breakdown, "total": capex, "per_kw": capex / dc_kw,
-                      "annual_om": operating["annual_om"], "replacement_cost": operating["replacement_cost"],
+                      "annual_om": annual_om, "annual_rent": annual_rent, "gaps": gaps, "replacement_cost": operating["replacement_cost"],
                       "replacement_year": operating["replacement_year"]},
             "revenue": {"purpose": purpose, "price_per_kwh": economics["effective_price_per_kwh"],
                         "first_year_revenue": economics["first_year_revenue"],
@@ -436,11 +459,11 @@ def run_analysis(snapshot):
         where = (f"후보지에서 가장 가까운 일사계 관측소인 {irradiance_info['name']}({irradiance_info['stn']}, "
                  f"{irradiance_info['distance_km']:.1f} km)" if irradiance_info.get("mode") == "nearest"
                  else f"기상청 {irradiance_info.get('name') or ''} 관측소")
-        assumptions.append(f"ERA5 일사량에 {where}의 ASOS 일사계 기반 월별 보정계수를 곱했습니다"
+        assumptions.append(f"{'참고용 물리 모델의 ' if use_v8 else ''}ERA5 일사량에 {where}의 ASOS 일사계 기반 월별 보정계수를 곱했습니다"
                            "(장소 분리 검증에서 오차가 줄어 채택).")
     provenance = physics["provenance"]
     provenance.update(assumptions=assumptions, version=ENGINE_VERSION,
-                      warnings=list(dict.fromkeys(provenance["warnings"] + warnings + economics["warnings"]
+                      warnings=list(dict.fromkeys(gaps + provenance["warnings"] + warnings + economics["warnings"]
                                                   + (layout["warnings"] if layout else []))))
     if floating and (candidate.get("water_depth_m") is None or candidate.get("water_level_m") is None):
         provenance["warnings"].append("수심·수위 조사값이 없습니다. 계류 설계·수위 변동 검토가 필요합니다.")
@@ -598,6 +621,8 @@ def _assumption_table(equipment, costs, finance, plan, floating, distance, inver
         ("공사비", "토목공사", costs.get("civil", 0), "원", estimate),
         ("공사비", "설계·인허가", costs.get("design_permitting", 0), "원", estimate),
         ("공사비", "계통연계(한전 공사비)", costs.get("grid_connection", 0), "원", estimate),
+        ("공사비", "토지 매입비", costs.get("land_cost", 0), "원", estimate if costs.get("land_cost") else "자기 소유 가정"),
+        ("운영", "토지·지붕·수면 임대료", costs.get("annual_rent", 0), "원/년", estimate if costs.get("annual_rent") else "자기 소유 가정"),
         ("운영", "유지관리비", costs.get("annual_om_per_kw", 0), "원/kW·년", estimate),
         ("운영", "인버터 교체 시점", costs.get("replacement_year", 12), "년차", "표 3-12 구매비 1회 반영"),
         ("재무", "사업 기간", finance.get("years", 20), "년", user),
@@ -606,7 +631,7 @@ def _assumption_table(equipment, costs, finance, plan, floating, distance, inver
         ("재무", "출력제한률", finance.get("curtailment_pct", 0), "%", user),
     ]
     if finance.get("sale_mode", "fixed") == "fixed":
-        rows.append(("재무", "판매단가", finance.get("fixed_price", 150), "원/kWh", "사용자 설정(상·하한 없음)"))
+        rows.append(("재무", "판매단가", finance.get("fixed_price", 150), "원/kWh", "사용자 설정"))
     else:
         rows += [("재무", "SMP", finance.get("smp_price", 0), "원/kWh", user),
                  ("재무", "REC 가격", finance.get("rec_price", 0), "원/REC", user),
