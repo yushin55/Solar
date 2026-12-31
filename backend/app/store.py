@@ -16,6 +16,18 @@ def meta_of(value):
     return {key: value[key] for key in META_FIELDS if key in value}
 
 
+def strip(value, paths):
+    """``("result.hourly",)`` 같은 큰 필드를 뺀 값."""
+    for path in paths:
+        *parents, last = path.split(".")
+        target = value
+        for key in parents:
+            target = target.get(key) if isinstance(target, dict) else None
+        if isinstance(target, dict):
+            target.pop(last, None)
+    return value
+
+
 def matches(value, where):
     return all(value.get(key) == expected for key, expected in where.items())
 
@@ -45,13 +57,28 @@ class LocalRepository:
             row = self.connection.execute("SELECT data FROM documents WHERE kind=? AND id=?", (kind, identifier)).fetchone()
         return json.loads(row[0]) if row else None
 
-    def list(self, kind, **where):
+    def _select(self, columns, kind, where):
+        # 조건은 SQLite가 거른다. 시간별 결과가 든 본문(건당 수백 KB)을 전부 파이썬으로 풀면 목록 한 번에 수 초가 걸린다.
+        columns, values = columns if isinstance(columns, tuple) else (columns, [])
+        query, values = f"SELECT {columns} FROM documents WHERE kind=?", [*values, kind]
+        for key, expected in where.items():
+            query += " AND data ->> ? IS ?"
+            values += [f"$.{key}", expected]
         with self.lock:
-            rows = self.connection.execute("SELECT data FROM documents WHERE kind=? ORDER BY rowid", (kind,)).fetchall()
-        return [value for value in (json.loads(row[0]) for row in rows) if matches(value, where)]
+            return self.connection.execute(query + " ORDER BY rowid", values).fetchall()
+
+    def list(self, kind, **where):
+        return [json.loads(row[0]) for row in self._select("data", kind, where)]
+
+    def list_without(self, kind, paths, **where):
+        """``list``와 같되 큰 필드(paths)는 읽지 않는다."""
+        columns = f"json_remove(data{', ?' * len(paths)})", [f"$.{path}" for path in paths]
+        return [json.loads(row[0]) for row in self._select(columns, kind, where)]
 
     def list_meta(self, kind, **where):
-        return [meta_of(value) for value in self.list(kind, **where)]
+        columns = ", ".join(f"data -> '$.{field}'" for field in META_FIELDS)
+        return [{field: json.loads(value) for field, value in zip(META_FIELDS, row) if value is not None}
+                for row in self._select(columns, kind, where)]
 
     def delete(self, kind, identifier):
         with self.lock, self.connection:
@@ -159,6 +186,9 @@ class FirestoreRepository:
                 if value is not None and matches(value, where):
                     found.append(value)
         return found
+
+    def list_without(self, kind, paths, **where):
+        return [strip(value, paths) for value in self.list(kind, **where)]
 
     def list_meta(self, kind, **where):
         """Only the small summary fields (``META_FIELDS``), without reading record bodies."""
