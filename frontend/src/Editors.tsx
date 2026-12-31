@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ImageOff, PanelsTopLeft, Zap } from "lucide-react";
 import type { AngleRow, CapacityPlan, Candidate, Catalog, CatalogInverter, CatalogModule, Design, Settings } from "./types";
 import { SITE_TYPE_OPTIONS } from "./types";
@@ -9,6 +9,7 @@ export type FieldDef = {
   unit?: string;
   required?: boolean;
   step?: number;
+  min?: number;
   options?: [string, string][];
   /** Field is shown only when this returns true for the current values. */
   show?: (values: Settings) => boolean;
@@ -136,6 +137,8 @@ const costs: FieldDef[] = [
   { key: "civil", label: "시공(토목공사) 총액", unit: "원", source: "견적 가정" },
   { key: "design_permitting", label: "설계·인허가 총액", unit: "원", source: "견적 가정" },
   { key: "grid_connection", label: "계통연계(한전) 총액", unit: "원", source: "견적 가정" },
+  { key: "land_cost", label: "토지 매입비 총액 (0 = 자기 소유)", unit: "원", source: "견적 가정" },
+  { key: "annual_rent", label: "연간 임대료 — 토지·지붕·수면 (0 = 없음)", unit: "원/년", source: "견적 가정" },
   { key: "annual_om_per_kw", label: "연간 유지관리비", unit: "원/kW·년", source: "견적 가정" },
   { key: "replacement_year", label: "인버터 교체 연차", unit: "년차" },
 ];
@@ -152,9 +155,10 @@ const finance: FieldDef[] = [
   },
   {
     key: "fixed_price",
-    label: "판매단가 (상·하한 제한 없음)",
+    label: "판매단가 (0 이상)",
     unit: "원/kWh",
     step: 0.1,
+    min: 0,
     show: (v) => v.sale_mode === "fixed",
     source: "사용자 설정",
   },
@@ -174,6 +178,11 @@ const finance: FieldDef[] = [
   { key: "loan_years", label: "상환 기간 (원리금균등)", unit: "년", show: (v) => Number(v.loan_pct) > 0 },
   { key: "grace_years", label: "거치 기간 (이자만 상환)", unit: "년", show: (v) => Number(v.loan_pct) > 0 },
 ];
+/** 서버가 거절한 입력칸(키 → 안내 문장). 설계 편집기 안의 모든 Fields가 함께 본다. */
+const FieldErrors = createContext<Record<string, string>>({});
+/** 거절된 입력. `design`은 그때 보낸 값이라, 고친 칸은 표시를 지울 수 있다. */
+export type InputErrors = { design: Design; fields: Record<string, string> };
+
 export function Fields({
   fields,
   values,
@@ -183,12 +192,14 @@ export function Fields({
   values: Settings;
   onChange: (key: string, value: number | string) => void;
 }) {
+  const errors = useContext(FieldErrors);
   return (
     <div className="fields">
       {fields
         .filter((f) => !f.show || f.show(values))
         .map((f) => {
           const off = f.disabled?.(values) || false;
+          const wrong = off ? undefined : errors[f.key];
           return (
             <label
               className={"field" + (f.options || f.text ? " full" : "") + (off ? " is-disabled" : "")}
@@ -205,6 +216,7 @@ export function Fields({
               {f.options ? (
                 <select
                   aria-label={f.label}
+                  aria-invalid={wrong ? true : undefined}
                   value={values[f.key]}
                   disabled={!!off}
                   onChange={(e) => onChange(f.key, e.target.value)}
@@ -222,10 +234,12 @@ export function Fields({
                 <div className="input-unit">
                   <input
                     aria-label={f.label}
+                    aria-invalid={wrong ? true : undefined}
                     required={!off && f.required !== false}
                     disabled={!!off}
                     type={f.text ? "text" : "number"}
                     step={f.step || 1}
+                    min={f.min}
                     value={values[f.key] ?? ""}
                     onChange={(e) =>
                       onChange(
@@ -238,6 +252,7 @@ export function Fields({
                 </div>
               )}
               {off && <small className="field-note">{off}</small>}
+              {wrong && <small className="field-error" role="alert">{wrong}</small>}
             </label>
           );
         })}
@@ -280,6 +295,20 @@ export function estimateAngle(rows: AngleRow[], tilt: number, azimuth: number) {
 }
 
 export type Tab = "angles" | "equipment" | "costs" | "finance";
+/** 입력 항목이 있는 탭. */
+function tabOf(key: string, design: Design): Tab {
+  if (key in design.costs || costs.some((f) => f.key === key)) return "costs";
+  if (key in design.finance || finance.some((f) => f.key === key)) return "finance";
+  return angleFields.some((f) => f.key === key) ? "angles" : "equipment";
+}
+const valueOf = (design: Design, key: string) =>
+  key === "name" ? design.name : design.equipment[key] ?? design.costs[key] ?? design.finance[key];
+/** 거절된 뒤 아직 고치지 않은 항목만. */
+function stillWrong(errors: InputErrors | null, design: Design): Record<string, string> {
+  if (!errors || errors.design.id !== design.id) return {};
+  return Object.fromEntries(Object.entries(errors.fields)
+    .filter(([key]) => valueOf(design, key) !== undefined && JSON.stringify(valueOf(design, key)) === JSON.stringify(valueOf(errors.design, key))));
+}
 type Modules = Catalog["modules"];
 export type DesignContext = {
   solarmarket?: Catalog["solarmarket"];
@@ -704,6 +733,7 @@ export function DesignEditor({
   tabs = ["equipment", "angles", "costs", "finance"],
   title = "설계 조건",
   saveLabel = "조건 저장",
+  inputErrors = null,
 }: {
   design: Design;
   onChange: (d: Design) => void;
@@ -715,10 +745,33 @@ export function DesignEditor({
   tabs?: Tab[];
   title?: string;
   saveLabel?: string;
+  /** 저장·분석이 거절된 입력. 그 칸이 있는 탭을 열고 칸을 표시한다. */
+  inputErrors?: InputErrors | null;
 }) {
   const [picked, setTab] = useState<Tab>(tabs[0]);
   const tab = tabs.includes(picked) ? picked : tabs[0];
   const eq = design.equipment;
+  const root = useRef<HTMLElement>(null);
+  const errors = useMemo(() => stillWrong(inputErrors, design), [inputErrors, design]);
+  const wrongTabs = new Set(Object.keys(errors).map((key) => tabOf(key, design)));
+  const [toShow, setToShow] = useState<InputErrors | null>(null);
+  useEffect(() => {
+    if (!inputErrors) return;
+    const wrong = Object.keys(stillWrong(inputErrors, inputErrors.design)).map((key) => tabOf(key, inputErrors.design));
+    const first = tabs.find((name) => wrong.includes(name));
+    if (first) setTab(first);
+    setToShow(inputErrors);
+    // 새로 거절됐을 때만 옮긴다. 고치는 중에는 화면을 건드리지 않는다.
+  }, [inputErrors]);
+  useEffect(() => {
+    if (!toShow) return;
+    setToShow(null);
+    const input = root.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
+    const closed = input?.closest("details");
+    if (closed) closed.open = true;
+    input?.scrollIntoView?.({ block: "center" });
+    input?.focus({ preventScroll: true });
+  }, [toShow]);
   const siteType = context.candidate?.site_type ?? "floating";
   const moduleSpec = context.modules?.find((m) => m.id === eq.module_preset);
   const inverterSpec = context.inverters?.find((i) => i.id === eq.inverter_model);
@@ -745,7 +798,8 @@ export function DesignEditor({
     context.candidate?.geometry || eq.capacity_mode === "area" ? [["area", "지도 경계 면적 × 이용률"]] : [],
   );
   return (
-    <aside className="card inspector">
+    <FieldErrors.Provider value={errors}>
+    <aside className="card inspector" ref={root}>
       <div className="editor-top">
       <div className="card-heading">
         <h3>{title}</h3>
@@ -761,7 +815,7 @@ export function DesignEditor({
             ["finance", "수익·재무"],
           ] as const
         ).filter(([k]) => tabs.includes(k)).map(([k, l]) => (
-          <button role="tab" aria-selected={tab === k} className={tab === k ? "active" : ""} key={k} onClick={() => setTab(k)}>
+          <button role="tab" aria-selected={tab === k} className={[tab === k && "active", wrongTabs.has(k) && "has-error"].filter(Boolean).join(" ")} key={k} onClick={() => setTab(k)}>
             {l}
           </button>
         ))}
@@ -772,7 +826,9 @@ export function DesignEditor({
         <div className="design-input-header">
           <label className="field">
             <span>대안 이름</span>
-            <input aria-label="대안 이름" value={design.name} onChange={(e) => onChange({ ...design, name: e.target.value })} />
+            <input aria-label="대안 이름" aria-invalid={errors.name ? true : undefined} value={design.name}
+              onChange={(e) => onChange({ ...design, name: e.target.value })} />
+            {errors.name && <small className="field-error" role="alert">{errors.name}</small>}
           </label>
           {tabs.includes("equipment") && <Fields fields={[energyBasisField]} values={{ energy_basis: "v8", ...eq }}
             onChange={(key, value) => setGroup("equipment", key, value)} />}
@@ -881,7 +937,7 @@ export function DesignEditor({
             {context.requiredPrice != null && (
               <div className="price-reference">
                 참고 · 최근 분석의 최소 필요 판매단가 <strong>{num(context.requiredPrice, 1)}원/kWh</strong>
-                <small>(B/C = 1이 되는 단가, 입력값에는 제한이 없습니다)</small>
+                <small>(B/C = 1이 되는 단가)</small>
               </div>
             )}
             <Fields
@@ -906,6 +962,7 @@ export function DesignEditor({
         </button>
       </div>
     </aside>
+    </FieldErrors.Provider>
   );
 }
 export function CandidateForm({
