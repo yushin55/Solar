@@ -35,6 +35,7 @@ Firestore는 React에서 직접 쓰지 않고 FastAPI의 Admin SDK 어댑터로 
 - 기본 `GEOCODING_PROVIDER=local`은 171개 시도·시군의 내장 중심점과 근사 화면 범위를 사용한다. 예: `수원`, `경기도 수원시`, `양평`, `충주`, `합천`, `전라남도`, `37.2636, 127.0286`. 범위 사각형은 지도를 확대하기 위한 값이며 실제 행정경계가 아니다. 기본 모드에서는 검색어를 외부로 보내지 않는다.
 - 상세 주소 검색은 선택 기능이다. 운영자가 아래 정책을 읽고 사용 책임과 전송 범위를 확인한 뒤 서버 환경변수 `GEOCODING_PROVIDER=nominatim`으로 명시적으로 활성화한다. 공공 Nominatim 정책은 개발자의 사전 판단 없는 자동 생성 범용 검색 서비스를 허용하지 않는다. 활성화 전 [Nominatim 이용 정책](https://operations.osmfoundation.org/policies/nominatim/)을 반드시 확인한다. 검색어에 개인정보나 기밀을 넣으면 안 된다.
 - 선택 기능을 켜도 알려진 지역 이름은 로컬에서 처리한다. 나머지 검색어는 검색 버튼/Enter 제출 때만 Nominatim으로 전달한다. 자동완성 호출은 하지 않는다. 단일 서버 프로세스에서 요청을 직렬화하고 초당 1회 이하로 제한하며 성공 결과는 24시간, 오류 결과는 60초 동안 최대 512개까지 캐시한다. 앱 식별 User-Agent, 5초 HTTP 타임아웃, 대한민국 필터를 사용한다. 여러 프로세스·서버를 쓰는 운영 환경에는 공유 제한기가 없으므로 공공 공급자를 활성화하지 않는다. `GEOCODING_PROVIDER=local`로 외부 검색을 즉시 끌 수 있다.
+- 도로명 주소가 그대로 검색되지 않으면 `도로명 번호, 시·군` 순서로 바꿔 최대 두 번 더 조회한다(초당 1회 제한 유지, 시·군이 다른 결과는 제외). 건물번호·번지까지 찾지 못하면 가까운 도로·동을 '지역'으로만 보여 주고 부지를 자동 선택하지 않는다. 정확한 지번·도로명 주소가 필요하면 아래 카카오 검색을 쓴다.
 - [Nominatim Search API](https://nominatim.org/release-docs/latest/api/Search/): `jsonv2`, `countrycodes=kr`, `accept-language=ko`, `limit=5`를 사용한다. API 경계상자 순서 `[남, 북, 서, 동]`은 앱의 `[서, 남, 동, 북]`으로 바꾼다. 외부 검색 결과에는 [OpenStreetMap 기여자·ODbL 출처](https://www.openstreetmap.org/copyright)를 표시한다.
 
 
