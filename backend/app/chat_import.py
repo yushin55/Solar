@@ -13,6 +13,7 @@ from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 from pydantic import Field, ValidationError
 
+from .input_errors import message
 from .engine import guideline, siting
 from .engine.analysis import capacity_plan
 from .legacy_data import readable
@@ -302,7 +303,7 @@ def prepare(repo, project_id, payload, *, document=False):
         design = DesignCreate(name=values.get("design_name") or name,
                               candidate_id=candidate.get("id", "pending"), **settings).model_dump()
     except ValidationError as exc:
-        return clarification([field_question(str(e["loc"][-1]), e["msg"]) for e in exc.errors()])
+        return clarification([field_question(str(e["loc"][-1]), message(e)) for e in exc.errors()])
     if eq["capacity_mode"] != "area":
         factors = guideline.site_factors(candidate["latitude"], candidate["longitude"])
         resolved, pitch, _ = siting.resolve(candidate, eq, factors)
