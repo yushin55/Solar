@@ -143,3 +143,20 @@ def test_v36_no_parcel_is_out_of_range_and_floating_needs_water(offline, monkeyp
     assert by_id(floating, 6)["result"] == "CHECK" and "수면이 아닙니다" in by_id(floating, 6)["reason"]
     assert floating["overall"] == "CHECK" and "수면이 아님" in floating["overall_label"]
     assert floating["place"]["basis"].startswith("필지 PNU") and floating["place"]["city"] == "충주시"
+
+
+def test_unjudged_legal_items_hold_the_verdict(offline, monkeypatch):
+    """토지이용계획을 못 받으면 나머지가 모두 통과해도 '문제 없음'이 아니라 '판정 보류'다."""
+    site, rows = site_and_buildings([("other", 20)])
+    result = run(site, rows, monkeypatch)
+    assert {row["result"] for row in result["items"]} <= {"PASS", "INFO", "CHECK", "UNJUDGED"}
+    assert result["overall"] == "HOLD" and result["overall_label"].startswith("판정 보류 · 12개 항목 중")
+    assert "VWorld" in result["hold_reason"]
+
+
+def test_overall_grade_rules():
+    overall = siting_review._overall
+    assert overall("BLOCK", [1, 2, 12], 12, "", "unconfigured")[:2] == ("BLOCK", "설치 불가 · 미판정 3개 항목")
+    assert overall("PASS", [8, 12], 12, "", "ok")[0] == "HOLD"
+    assert overall("CHECK", [8, 12], 12, "", "ok")[0] == "CHECK"
+    assert overall("PASS", [12], 12, "", "ok")[:2] == ("PASS", "확인한 항목은 문제 없음 · 계통연계 미판정")
