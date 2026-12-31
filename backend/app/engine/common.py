@@ -7,6 +7,11 @@ ENGINE_VERSION = "1.1.0"
 TIMEZONE = "Asia/Seoul"
 
 
+def _label(key):
+    from ..input_errors import LABELS
+    return LABELS.get(key, key)
+
+
 def number(values, key, default=None, minimum=None, maximum=None):
     value = values.get(key, default)
     if value is None or isinstance(value, bool):
@@ -14,20 +19,20 @@ def number(values, key, default=None, minimum=None, maximum=None):
     try:
         value = float(value)
     except (ValueError, TypeError) as exc:
-        raise ValueError(f"{key}: 숫자가 필요합니다.") from exc
+        raise ValueError(f"{_label(key)}: 숫자가 필요합니다.") from exc
     if not isfinite(value):
         raise ValueError(f"{key}: 유한한 숫자가 필요합니다.")
     if minimum is not None and value < minimum:
-        raise ValueError(f"{key}: {minimum} 이상이어야 합니다.")
+        raise ValueError(f"{_label(key)}: {minimum:g} 이상이어야 합니다.")
     if maximum is not None and value > maximum:
-        raise ValueError(f"{key}: {maximum} 이하여야 합니다.")
+        raise ValueError(f"{_label(key)}: {maximum:g} 이하여야 합니다.")
     return value
 
 
 def integer(values, key, default=None, minimum=None, maximum=None):
     value = number(values, key, default, minimum, maximum)
     if not value.is_integer():
-        raise ValueError(f"{key}: 정수가 필요합니다.")
+        raise ValueError(f"{_label(key)}: 정수가 필요합니다.")
     return int(value)
 
 
