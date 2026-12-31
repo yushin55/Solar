@@ -554,7 +554,7 @@ textarea {
   position: absolute;
   right: 0;
   top: calc(100% + 4px);
-  z-index: 600;
+  z-index: 1100; /* 단계 표시줄(1000)보다 위 */
   min-width: 200px;
 }
 .facts {
@@ -3874,7 +3874,7 @@ strong.negative {
 .app.climate-layout .nav-label { font-size: 11.5px; line-height: 1.4; max-width: 58px; }
 .app.climate-layout .nav button svg { width: 21px; height: 21px; }
 .app.climate-layout .main { padding: 0; gap: 0; height: 100dvh; overflow: hidden; background: white; }
-.app.climate-layout .topbar { flex: 0 0 64px; height: 64px; padding: 10px 20px; margin: 0; z-index: 850; background: white; }
+.app.climate-layout .topbar { flex: 0 0 64px; height: 64px; padding: 10px 20px; margin: 0; z-index: 1100; background: white; }
 .app.climate-layout .topbar .btn { min-height: 34px; }
 .app.climate-layout .page-header, .app.climate-layout .footer { display: none; }
 .map-workspace { display: flex; flex-direction: column; min-height: 0; flex: 1; gap: 0; }
@@ -4226,3 +4226,22 @@ strong.negative {
 
 /* 입지 판정: 미판정(데이터 미연결·호출 실패) — 회색 점선, 종합 판정에서 제외 */
 .grade-UNJUDGED .grade-chip { background: transparent; color: #64748b; border: 1px dashed #94a3b8; }
+.grade-HOLD .grade-chip { background: #475569; }
+.siting-hold { grid-column: 1 / -1; margin: 4px 0 0; font-size: 12px; line-height: 1.5; color: #475569; }
+
+/* 발전량 모델이 섞인 비교를 같은 기준으로 맞췄다는 안내 */
+.basis-notice { margin: 0 0 12px; padding: 10px 14px; border: 1px solid #fcd34d; border-radius: 8px; background: #fffbeb; font-size: 13px; line-height: 1.6; color: #78350f; }
+.basis-notice p { margin: 0; }
+.basis-notice p + p { margin-top: 6px; }
+
+/* 서버가 거절한 입력칸 표시 */
+.field :is(input, select)[aria-invalid="true"] { border-color: var(--danger); box-shadow: 0 0 0 2px rgba(220, 38, 38, .18); }
+.field-error { display: block; margin-top: 4px; color: #b91c1c; font-size: 12.5px; font-weight: 600; }
+.tabs button.has-error::after { content: "!"; display: inline-grid; place-items: center; width: 16px; height: 16px; margin-left: 6px; border-radius: 50%; background: #dc2626; color: white; font-size: 11px; font-weight: 700; }
+
+/* 보고서 결론 아래 입지 판정 */
+.report-siting { display: grid; gap: 8px; break-inside: avoid; }
+.report-siting h3 { margin: 4px 0 0; font-size: 15px; }
+.report-siting p { margin: 0; font-size: 13px; line-height: 1.6; }
+.report-siting .siting-overall strong { font-size: 15px; }
+.report-siting .siting-hold { font-size: 13px; }
