@@ -30,7 +30,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { api, date, download, num, prepareWeather, waitForRun, warmWeather } from "./api";
+import { ApiError, api, date, download, num, prepareWeather, waitForRun, warmWeather } from "./api";
 import type {
   Candidate,
   Catalog,
@@ -47,6 +47,7 @@ import type {
 import Wizard, { WIZARD_STEPS } from "./Wizard";
 import MapView from "./MapLoader";
 import { CandidateForm } from "./Editors";
+import type { InputErrors } from "./Editors";
 import {
   candidateInputSignature,
   designInputSignature,
@@ -56,11 +57,13 @@ import {
 } from "./mapData";
 import { GuidePanel } from "./Guide";
 import SupportChat from "./SupportChat";
+import { useCommonBasis } from "./commonBasis";
+import type { CommonBasis } from "./commonBasis";
 import type { ChatAnalysis } from "./ChatAttachment";
 import type { GuideKey } from "./Guide";
 import type { SearchLocation } from "./MapSearch";
 import { GLOSSARY } from "./Steps";
-import { basisLabel, energyBand } from "./energyBasis";
+import { basisLabel, costMismatch, energyBand, runLabels, structureText, v8Weather } from "./energyBasis";
 import ReportBody from "./Report";
 
 type Page = "review" | "compare" | "report";
@@ -162,6 +165,7 @@ function Monthly({
   comparison?: boolean;
 }) {
   const completed = runs.filter((r) => r.result);
+  const labels = runLabels(completed);
   const data = Array.from({ length: 12 }, (_, i) => ({
     month: `${i + 1}월`,
     ...Object.fromEntries(
@@ -184,14 +188,14 @@ function Monthly({
             <XAxis dataKey="month" axisLine={false} tickLine={false} tick={axis} />
             <YAxis axisLine={false} tickLine={false} tick={axis} />
             <Tooltip
-              formatter={(v) => [`${num(Number(v), 2)} MWh`]}
+              formatter={(v, name) => [`${num(Number(v), 2)} MWh`, name]}
               contentStyle={tooltipStyle}
             />
             <Legend wrapperStyle={{ fontSize: 13 }} />
             {completed.map((r, i) => (
               <Line
                 key={r.id}
-                name={r.snapshot?.design.name || r.design_id}
+                name={labels[i]}
                 type="monotone"
                 dataKey={r.id}
                 stroke={colors[i % colors.length]}
@@ -286,9 +290,11 @@ export default function App() {
   const registeredLive = registered.filter((id) =>
     workspace?.designs.some((d) => d.id === id),
   );
+  // 발전량 모델이 섞여 있으면 비교·순위에만 공통 기준(v8)으로 다시 계산한 값을 쓴다.
+  const common = useCommonBasis(workspace?.project.id ?? "", latestRuns);
   const compareRuns = latestRuns.filter(
     (r) => selected.includes(r.design_id) && registeredLive.includes(r.design_id),
-  );
+  ).map(common.align);
   const history =
     workspace?.runs
       .filter((r) => r.design_id === designId)
@@ -307,6 +313,12 @@ export default function App() {
     (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
     [],
   );
+  // 설계 저장·분석이 거절된 입력칸. 설계 편집기가 그 칸을 표시한다.
+  const [inputErrors, setInputErrors] = useState<InputErrors | null>(null);
+  function handleDesignError(e: unknown) {
+    handleError(e);
+    if (draft && e instanceof ApiError && Object.keys(e.fields).length) setInputErrors({ design: draft, fields: e.fields });
+  }
   const refreshProjects = useCallback(async () => {
     const p = await api<Project[]>("/projects");
     setProjects(p);
@@ -361,6 +373,9 @@ export default function App() {
   useEffect(() => {
     if (!projectId) return;
     localStorage.setItem(PROJECT_KEY, projectId);
+    // 기억해 둔 프로젝트가 서버에 없으면 목록을 받은 뒤 다른 프로젝트로 바뀐다. 그때 이전 프로젝트의 오류는 남기지 않는다.
+    let current = true;
+    setError("");
     setHistoryId("");
     setActiveRun(null);
     setLoading(true);
@@ -378,8 +393,13 @@ export default function App() {
         setRegistered(saved);
         setSelected(saved);
       })
-      .catch(handleError)
+      .catch((e) => {
+        if (current) handleError(e);
+      })
       .finally(() => setLoading(false));
+    return () => {
+      current = false;
+    };
   }, [projectId, refreshWorkspace, handleError]);
   useEffect(() => {
     setDraft(design ? structuredClone(design) : null);
@@ -431,6 +451,7 @@ export default function App() {
   async function saveDesign() {
     if (!draft) return;
     setSaving(true);
+    setInputErrors(null);
     try {
       const { id, project_id, ...payload } = draft;
       void project_id;
@@ -440,7 +461,7 @@ export default function App() {
         "설계 조건을 저장했습니다. 다시 분석하면 변경 내용이 반영됩니다.",
       );
     } catch (e) {
-      handleError(e);
+      handleDesignError(e);
     } finally {
       setSaving(false);
     }
@@ -449,6 +470,7 @@ export default function App() {
   async function analyze(all = false, only?: { designId: string; candidateId: string }, chat?: ChatAnalysis) {
     setRunning(true);
     setError("");
+    setInputErrors(null);
     try {
       if (!only && dirty && draft) await saveDesignStrict();
       const ids = only ? [only.designId] : all ? workspace?.designs.map((d) => d.id) || [] : [designId];
@@ -479,7 +501,8 @@ export default function App() {
       return runs;
     } catch (e) {
       if (chat) throw e;
-      handleError(e);
+      if (all || only) handleError(e);
+      else handleDesignError(e);
       return [];
     } finally {
       setRunning(false);
@@ -877,7 +900,7 @@ export default function App() {
         module_source: m.source,
         ...(m.vmp_v != null && { vmp_v: m.vmp_v, voc_v: m.voc_v, voltage_temp_coeff_pct: m.voltage_temp_coeff_pct, gamma_pdc: m.gamma_pdc }),
       });
-    if (siteType !== "floating") Object.assign(costs, { float_per_kw: 0, mooring_per_kw: 0 });
+    if (siteType !== "floating") Object.assign(costs, { float_per_kw: 0, mooring_per_kw: 0, structure_per_kw: catalog!.structure_per_kw ?? 0 });
     // 지붕형은 부지 토목공사가 없다(기본 7천만 원이 그대로 들어가면 소규모 지붕 사업성이 크게 왜곡됨).
     if (siteType === "building") Object.assign(costs, { civil: 0 });
     Object.assign(equipment, { capacity_mode: "capacity", target_capacity_kw: targetKw });
@@ -1203,7 +1226,8 @@ export default function App() {
                 onAddDesign={() => void addDesign()}
                 onDuplicateDesign={() => void duplicateDesign()}
                 onSaveDesign={() => void saveDesign()}
-                onAnalyze={async () => { await analyze(); }}
+                onAnalyze={async () => (await analyze()).length > 0}
+                inputErrors={inputErrors}
                 onRegister={registerDesign}
                 onOpenCompare={() => setPage("compare")}
                 onOpenReport={() => setPage("report")}
@@ -1220,6 +1244,7 @@ export default function App() {
                           candidates={workspace.candidates}
                           designs={mapDesigns}
                           runs={workspace.runs}
+                          common={common}
                           selectedDesignId={designId}
                           onSelectCandidate={(id) => { onPoint(null); selectCandidate(id); }}
                           onAddCandidate={newCandidate}
@@ -1254,7 +1279,7 @@ export default function App() {
                 .map((d) => ({
                   d,
                   c: workspace.candidates.find((c) => c.id === d.candidate_id),
-                  run: latestRuns.find((r) => r.design_id === d.id),
+                  run: latestRuns.filter((r) => r.design_id === d.id).map(common.align)[0],
                 }))
                 .filter(
                   ({ d, c }) =>
@@ -1328,7 +1353,7 @@ export default function App() {
                                 </label>
                                 <span className="compare-meta">
                                   {run?.result
-                                    ? `${num(run.result.annual_kwh / 1000, 0)} MWh · B/C ${num(run.result.economics.bc, 2)} · ${date(run.created_at)}`
+                                    ? `${num(run.result.annual_kwh / 1000, 0)} MWh · B/C ${num(run.result.economics.bc, 2)}${run.alignedFrom ? " (v8 기준)" : common.unmatched[run.id] ? " (기준 다름)" : ""} · ${date(run.created_at)}`
                                     : "분석 결과 없음"}
                                 </span>
                                 <button
@@ -1359,6 +1384,8 @@ export default function App() {
                   </Card>
                   {compareRuns.length > 0 ? (
                     <>
+                      <BasisNotice runs={compareRuns} common={common} />
+                      <CostNotice runs={compareRuns} />
                       <Card
                         title="월별 발전량"
                         aside={<span className="muted">단위 MWh · 각 대안의 사업성 기준 발전량</span>}
@@ -1382,7 +1409,16 @@ export default function App() {
               );
             })()}
             {page === "report" &&
-              (result ? (
+              (result && negativePrice(activeRun!) ? (
+                <div className="card empty" role="alert">
+                  <h3>판매단가가 음수라 보고서를 만들 수 없습니다</h3>
+                  <p>
+                    이 분석은 판매단가 {num(Number(activeRun!.snapshot.design.finance.fixed_price), 1)}원/kWh로 계산됐습니다.
+                    5단계 ‘예상 수익’에서 0 이상으로 고친 뒤 다시 분석하세요.
+                  </p>
+                  <button className="btn primary" onClick={() => { setPage("review"); setStep(5); }}>판매단가 고치기</button>
+                </div>
+              ) : result ? (
                 <>
                   <div className="report-actions">
                     <span className="muted">
@@ -1414,6 +1450,8 @@ export default function App() {
                       <>
                         <Cashflow run={activeRun!} />
                         <h3>대안 비교</h3>
+                        <BasisNotice runs={compareRuns} common={common} />
+                        <CostNotice runs={compareRuns} />
                         <Comparison runs={compareRuns.length ? compareRuns : [activeRun!]} />
                       </>
                     }
@@ -1460,6 +1498,12 @@ export default function App() {
             const pending = pendingSite.current;
             if (pending) return prepareMappedSite(pending.site, pending.siteType, pending.designId);
             return candidateId ? { candidateId, designId } : null;
+          },
+          pickedSite: () => {
+            const pending = pendingSite.current;
+            if (!pending) return null;
+            const { name, latitude, longitude, geometry } = pending.site;
+            return { name: (name || "지도에서 고른 부지").slice(0, 200), latitude, longitude, geometry, site_type: pending.siteType };
           },
           beforeApply: async () => {
             if (!dirty) return;
@@ -1563,9 +1607,9 @@ export default function App() {
                   </li>
                 </ol>
                 <p className="hint">
-                  발전량은 후보지 위치의 1991~2020년(기상청 평년 기간, 30년) ERA5
-                  시간자료를 기상청 일사계로 보정해 pvlib으로 계산한 뒤, K-water 운영
-                  발전소 27곳의 실적으로 검증한 보정 모델을 적용합니다. 근거는 왼쪽
+                  기본 모델인 팀 v8 예측식은 가까운 기상청 관측소의 같은 달 과거 기상(10년 이상)으로
+                  발전량을 계산합니다. 다른 모델을 고르면 후보지 위치의 1991~2020년(30년) ERA5
+                  시간자료를 기상청 일사계로 보정해 pvlib으로 계산합니다. 근거는 왼쪽
                   ‘근거 데이터’ 메뉴에서 확인합니다. 처음 분석하는 위치는 30년치
                   기상자료를 내려받느라 1분가량 걸립니다.
                 </p>
@@ -1683,6 +1727,42 @@ function Cashflow({ run }: { run: Run }) {
     </Card>
   );
 }
+const negativePrice = (run: Run) => {
+  const finance = run.snapshot.design.finance;
+  return finance.sale_mode !== "smp_rec" && Number(finance.fixed_price) < 0;
+};
+
+/** 구조물비가 빠졌거나 단가가 다른 결과를 그대로 비교하지 않게 알린다. */
+function CostNotice({ runs }: { runs: Run[] }) {
+  const notes = costMismatch(runs);
+  if (!notes.length) return null;
+  return (
+    <div className="basis-notice" role="status">
+      {notes.map((note, i) => <p key={note}>{i === 0 && <b>공사비 조건이 다릅니다. </b>}{note}</p>)}
+    </div>
+  );
+}
+/** 서로 다른 발전량 모델로 계산한 결과를 같은 기준으로 맞췄는지 알린다. */
+function BasisNotice({ runs, common }: { runs: Run[]; common: CommonBasis }) {
+  if (!common.mixed) return null;
+  const changed = runs.filter((run) => run.alignedFrom);
+  const unmatched = runs.filter((run) => common.unmatched[run.id]);
+  if (!changed.length && !unmatched.length) return null;
+  if (common.loading) return <p className="basis-notice">발전량 모델이 서로 달라 같은 기준으로 다시 계산하는 중입니다…</p>;
+  return (
+    <div className="basis-notice" role="status">
+      {changed.length > 0 && <p>
+        발전량 모델이 서로 달라 모두 <b>팀 v8 예측식</b>으로 맞춰 비교합니다. 다시 계산한 결과:{" "}
+        {changed.map((run) => `${run.snapshot.candidate.name}(원래 ${run.alignedFrom})`).join(", ")}. 저장된 분석은 바뀌지 않습니다.
+      </p>}
+      {unmatched.length > 0 && <p>
+        <b>기준이 달라 그대로 비교하면 안 되는 결과:</b>{" "}
+        {unmatched.map((run) => `${run.snapshot.candidate.name}(${basisLabel(run.result!)}) — ${common.error || common.unmatched[run.id]}`).join(" / ")}
+      </p>}
+    </div>
+  );
+}
+
 function Comparison({
   runs,
   compact = false,
@@ -1748,6 +1828,9 @@ function Comparison({
               ? `${basisLabel(r.result!)} (${energyBand(r.result!)!.low} ${num(energyBand(r.result!)!.p10 / 1000, 0)} MWh)`
               : basisLabel(r.result!),
         ],
+        ...(runs.some((r) => r.alignedFrom)
+          ? [["원래 발전량 모델", "", (r: Run) => r.alignedFrom ?? "같음"] as const]
+          : []),
         [
           "용량당 발전량",
           "kWh/kW·년",
@@ -1758,6 +1841,7 @@ function Comparison({
           "억 원",
           (r: Run) => num(r.result!.economics.capex / 100000000, 2),
         ],
+        ["구조물비 단가", "수상은 부유체·계류장치", structureText],
         [
           "연간 운영비",
           "만 원",
@@ -1791,7 +1875,7 @@ function Comparison({
               },
             ] as const,
         ),
-        ["기상자료", "", (r: Run) => r.result!.provenance.weather_source],
+        ["기상자료", "", (r: Run) => v8Weather(r.result!, true) ?? r.result!.provenance.weather_source],
         [
           "미확인 조건",
           "",
@@ -1819,10 +1903,10 @@ function Comparison({
               <th key={r.id}>
                 <span className="table-design">
                   <i style={{ background: colors[i % colors.length] }} />
-                  {r.snapshot?.design.name || r.design_id}
+                  {r.snapshot?.candidate.name || r.design_id}
                 </span>
                 <small>
-                  {r.snapshot?.candidate.name} · {date(r.created_at)}
+                  {r.snapshot?.design.name} · {date(r.created_at)}
                 </small>
               </th>
             ))}
