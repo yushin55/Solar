@@ -1,3 +1,4 @@
+import type { CommonBasis } from "./commonBasis";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps } from "react";
 import { createPortal } from "react-dom";
@@ -58,6 +59,8 @@ type Props = {
   candidates: Candidate[];
   designs: Design[];
   runs: Run[];
+  /** 발전량 모델이 섞였을 때 순위를 매기는 공통 기준 */
+  common?: CommonBasis;
   selectedDesignId?: string;
   onSelectCandidate: (id: string) => void;
   /** New candidate at a point, or from a boundary drawn before any candidate exists. */
@@ -155,6 +158,7 @@ const el = (tag: string, className: string, text?: string) => {
 function gradeText(row: SiteRanking) {
   if (row.stale) return "재분석 필요";
   const g = gradeInfo[row.grade].label;
+  if (row.unmatched) return `${g} · 기준 다름`;
   return row.rank ? `${row.rank}순위 · ${g}` : g;
 }
 /** Built with textContent: candidate names are user input. */
@@ -170,7 +174,7 @@ function sitePin(row: SiteRanking, selected: boolean) {
     el("strong", "", row.candidate.name),
   );
   const e = row.run?.result?.economics;
-  if (e) pin.append(el("span", "site-pin-value", `B/C ${num(e.bc, 2)}`));
+  if (e) pin.append(el("span", "site-pin-value", `B/C ${num(e.bc, 2)}${row.run?.alignedFrom ? " (v8 기준)" : ""}`));
   return pin;
 }
 function label(name: string, detail?: string) {
@@ -192,6 +196,7 @@ export default function MapView({
   candidates,
   designs,
   runs,
+  common,
   selectedDesignId,
   onSelectCandidate,
   onAddCandidate,
@@ -310,8 +315,9 @@ export default function MapView({
     overview = useRef(true);
   modeRef.current = mode;
   const ranking = useMemo(
-    () => rankCandidates(candidates, designs, runs),
-    [candidates, designs, runs],
+    () => rankCandidates(candidates, designs, runs, common),
+    // align·unmatched는 새로 만들어지므로 내용이 바뀔 때만 다시 계산한다.
+    [candidates, designs, runs, common?.mixed, common?.loading, common?.error],
   );
   const distribution = useMemo(
     () =>
