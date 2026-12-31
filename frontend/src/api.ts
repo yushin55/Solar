@@ -1,5 +1,21 @@
 import type { Run } from "./types";
 
+/** 서버 오류. `fields`는 값이 잘못된 입력 항목(키 → 안내 문장)이다. */
+export class ApiError extends Error {
+  constructor(message: string, readonly fields: Record<string, string> = {}) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+/** FastAPI 검증 오류에서 항목 키를 찾는다: loc의 마지막 글자 항목 (예: ["finance", "stress_pcts", 0] → stress_pcts). */
+function errorFields(detail: unknown): Record<string, string> {
+  if (!Array.isArray(detail)) return {};
+  return Object.fromEntries(detail.flatMap((item: { loc?: unknown[]; msg?: unknown }) => {
+    const key = item?.loc?.filter((part): part is string => typeof part === "string").at(-1);
+    // 칸 바로 아래에 붙이므로 '판매단가: ' 같은 항목 이름은 뺀다.
+    return key ? [[key, String(item.msg ?? "").replace(/^Value error,\s*/, "").replace(/^[^:.]{1,30}: /, "")]] : [];
+  }));
+}
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch("/api" + path, {
     ...init,
@@ -15,7 +31,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       detail = response.statusText;
     }
-    throw new Error(errorText(response.status, detail));
+    throw new ApiError(errorText(response.status, detail), errorFields(detail));
   }
   return response.status === 204 ? (undefined as T) : response.json();
 }
