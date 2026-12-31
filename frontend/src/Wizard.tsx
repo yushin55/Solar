@@ -5,7 +5,7 @@ import { api, num } from "./api";
 import type { Candidate, Catalog, Design, Plant, PlantList, Run, SiteInfo, SiteType, Workspace } from "./types";
 import { SITE_TYPE_OPTIONS, siteTypeLabel } from "./types";
 import { DesignEditor } from "./Editors";
-import type { Tab } from "./Editors";
+import type { InputErrors, Tab } from "./Editors";
 import {
   AngleComparison,
   AssumptionTable,
@@ -62,7 +62,9 @@ export type WizardProps = {
   onAddDesign: () => void;
   onDuplicateDesign: () => void;
   onSaveDesign: () => void;
-  onAnalyze: () => Promise<void>;
+  /** 저장하고 분석을 시작한다. 입력 오류 등으로 시작하지 못하면 false. */
+  onAnalyze: () => Promise<boolean>;
+  inputErrors: InputErrors | null;
   onRegister: () => void;
   onOpenCompare: () => void;
   onOpenReport: () => void;
@@ -89,8 +91,9 @@ export default function Wizard(p: WizardProps) {
 
   async function next() {
     // Save and (re)run when conditions changed or nothing is computed yet.
-    if (p.step === 2 && (p.dirty || !result || p.stale)) await p.onAnalyze();
-    else if ((p.step === 4 || p.step === 5) && p.dirty) await p.onAnalyze();
+    // 저장이나 분석이 거절되면 이 단계에 머물러 틀린 칸을 고치게 한다.
+    const analyse = p.step === 2 ? p.dirty || !result || p.stale : (p.step === 4 || p.step === 5) && p.dirty;
+    if (analyse && !(await p.onAnalyze())) return;
     p.setStep(Math.min(6, p.step + 1));
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -495,7 +498,7 @@ function WeatherLink({ info }: { info: SiteInfo | null }) {
       </div>
       <div>
         <dt>예측 기상자료</dt>
-        <dd>이 좌표의 ERA5 1991~2020 시간자료</dd>
+        <dd>팀 v8(기본): 가까운 기상청 관측소의 같은 달 과거 기상 · 다른 모델: 이 좌표의 ERA5 1991~2020 시간자료</dd>
       </div>
       {info?.optimal_tilt != null && (
         <div>
@@ -551,6 +554,7 @@ function DesignStep(p: WizardProps) {
           onSave={p.onSaveDesign}
           dirty={p.dirty}
           saving={p.saving}
+          inputErrors={p.inputErrors}
           context={{
             candidate: p.candidate,
             modules: catalog?.modules ?? [],
@@ -583,6 +587,7 @@ function StepInputs(p: WizardProps & { tab: Tab; title: string }) {
       onSave={() => void p.onAnalyze()}
       dirty={p.dirty}
       saving={p.saving || p.running}
+      inputErrors={p.inputErrors}
       tabs={[p.tab]}
       title={p.title}
       saveLabel="저장하고 다시 분석"
