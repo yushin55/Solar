@@ -9,7 +9,7 @@ import type { Candidate, Design, Run } from "./types";
 
 type PlaceSearch = { query: string; results: SearchLocation[]; warning: string | null };
 type DesignAsk = { mode: "recommend" | "change"; values: Record<string, string> };
-type Reply = { answer: string; source: "gemini" | "guide"; place?: PlaceSearch; design?: DesignAsk; analysis?: { use_current: boolean } };
+type Reply = { answer: string; source: "gemini" | "guide" | "site"; place?: PlaceSearch; design?: DesignAsk; analysis?: { use_current: boolean } };
 type Question = { screen: GuideKey; question: string; csv?: CsvSummary };
 type AnalysisAnswer = { answer: string; analyzed?: boolean };
 type Exchange = Question & AnalysisAnswer & { source: Reply["source"] | "action"; filename?: string; place?: PlaceSearch; shown?: string; designed?: boolean };
@@ -248,8 +248,10 @@ export default function SupportChat({ open: panelOpen, screen, title, target, on
       const history = exchanges.filter(turn => turn.source !== "action" || turn.analyzed).slice(-4).map(({ question, answer, screen, csv }) => (
         { question, answer: answer.slice(0, 6000), screen, csv }
       ));
+      const site = target.pickedSite?.() ?? undefined;
       const reply = await api<Reply>("/support/chat", {
-        method: "POST", body: JSON.stringify({ ...turn, history, view: getView?.() ?? undefined }), signal: controller.signal,
+        method: "POST", body: JSON.stringify({ ...turn, history, view: getView?.() ?? undefined, site,
+          candidate_id: site ? undefined : target.candidateId || undefined, design_id: site ? undefined : target.designId || undefined }), signal: controller.signal,
       });
       if (controller.signal.aborted) return;
       if (reply.analysis) {
@@ -322,7 +324,7 @@ export default function SupportChat({ open: panelOpen, screen, title, target, on
         </div>}
         {exchanges.map((turn, i) => <div className="support-turn" key={i}>
           <p className="support-question">{turn.question}{turn.filename && <small>{turn.filename}</small>}</p>
-          <p className="support-answer"><small>{turn.analyzed ? "발전량·사업성 분석 결과" : turn.designed ? "설계 조건 설정" : turn.place ? "지도 검색" : turn.source === "guide" ? "기본 사용 안내" : "서비스 챗봇"}</small>{turn.answer}</p>
+          <p className="support-answer"><small>{turn.analyzed ? "발전량·사업성 분석 결과" : turn.designed ? "설계 조건 설정" : turn.place ? "지도 검색" : turn.source === "site" ? "열린 후보지 검토" : turn.source === "guide" ? "기본 사용 안내" : "서비스 챗봇"}</small>{turn.answer}</p>
           {!!turn.place?.results.length && <div className="support-places" aria-label="지도 검색 결과">
             {turn.place.results.map(location => <button type="button" key={location.id}
               className={location.id === turn.shown ? "active" : ""} aria-pressed={location.id === turn.shown}
@@ -400,7 +402,7 @@ export default function SupportChat({ open: panelOpen, screen, title, target, on
             <Send size={15} aria-hidden="true" /> 보내기
           </button>
         </div>
-        <small>CSV·엑셀은 서비스 서버에서 처리합니다. 일반 질문과 최근 대화, 계량 CSV의 열 이름·행 수, 조건 추출이 필요한 문서 내용은 Gemini에 전달될 수 있습니다.</small>
+        <small>CSV·엑셀은 서비스 서버에서 처리합니다. 일반 질문과 최근 대화, 열린 후보지의 이름·분석 요약, 계량 CSV의 열 이름·행 수, 조건 추출이 필요한 문서 내용은 Gemini에 전달될 수 있습니다.</small>
       </form>
     </aside>
   );
