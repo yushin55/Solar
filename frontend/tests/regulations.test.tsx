@@ -86,6 +86,19 @@ describe("siting review", () => {
     expect(screen.getByRole("link", { name: "전기사업법 제7조" })).toBeTruthy();
   });
 
+  it("shows a held verdict with its reason instead of a pass", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => response(url.endsWith("/siting/review") ? {
+      overall: "HOLD", overall_label: "판정 보류 · 12개 항목 중 8개 미판정", hold_reason: "토지이용계획(VWorld)이 연결되지 않아 설치 가능 여부를 판단할 수 없습니다.",
+      as_of: "2026-12-06", source: "법령정리", area_m2: 10000, disclaimer: "1차 검토", items: [],
+      place: { province: "경기도", city: "수원시", basis: "test" }, connections: { gyeonggi_layers: "ok", vworld: "unconfigured", law_api: false },
+    } : { configured: false, layers, notice: "경기도 제공 범위" })));
+    render(<Regulations map={null} target={target} />);
+    await screen.findByText("판정 보류 · 12개 항목 중 8개 미판정");
+    expect(screen.getByText("보류")).toBeTruthy();
+    expect(screen.getByText(/VWorld\)이 연결되지 않아/)).toBeTruthy();
+    expect(screen.queryByText("PASS")).toBeNull();
+  });
+
   it("lists VWorld land-use zones with their own grades and the parcels used", async () => {
     const review = {
       overall: "BLOCK", overall_label: "설치 불가", as_of: "2026-11-23", source: "법령정리 25판", area_m2: 10000,
