@@ -107,6 +107,28 @@ def test_local_list_filters(tmp_path):
     repo.close()
 
 
+def test_local_filters_keep_null_and_missing_fields(tmp_path):
+    repo = LocalRepository(tmp_path / "t.sqlite3")
+    repo.put("runs", {"id": "r1", "project_id": "a", "status": None, "result": {"hourly": [1]}})
+    repo.put("runs", {"id": "r2", "project_id": "a'; --"})
+    assert repo.list_meta("runs") == [{"id": "r1", "project_id": "a", "status": None}, {"id": "r2", "project_id": "a'; --"}]
+    assert [item["id"] for item in repo.list("runs", status=None)] == ["r1", "r2"]
+    assert [item["id"] for item in repo.list("runs", project_id="a'; --")] == ["r2"]
+    assert repo.list("runs", project_id="a")[0]["result"] == {"hourly": [1]}
+    repo.close()
+
+
+def test_project_list_reads_each_kind_once(tmp_path, monkeypatch):
+    repo = LocalRepository(tmp_path / "t.sqlite3")
+    with TestClient(create_app(repo, seed=False)) as client:
+        for name in ("가", "나", "다"):
+            client.post("/api/projects", json={"name": name})
+        read, original = [], repo.list_meta
+        monkeypatch.setattr(repo, "list_meta", lambda kind, **where: read.append(kind) or original(kind, **where))
+        assert len(client.get("/api/projects").json()) == 3
+        assert sorted(read) == ["candidates", "designs", "runs"]
+
+
 def _square(lat, lon, size=.0005):
     ring = [[lon, lat], [lon + size, lat], [lon + size, lat + size], [lon, lat + size], [lon, lat]]
     return {"type": "Polygon", "coordinates": [ring]}
