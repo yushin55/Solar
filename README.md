@@ -18,7 +18,7 @@ cd backend
 # 원본 자료는 이 코드 레포가 아니라 비공개 데이터 레포(SolorTech-data)에 있다. 그 폴더 경로를 넘긴다.
 .venv/Scripts/python.exe scripts/import_data.py "C:/Users/user/Desktop/AI 기후테크/solar model/v1_official_pipeline/data/raw"
 .venv/Scripts/python.exe scripts/build_calibration.py
-.venv/Scripts/python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+.venv/Scripts/python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8001
 ```
 
 두 번째 터미널 — 프론트엔드:
@@ -32,8 +32,8 @@ npm.cmd run dev
 접속 주소:
 
 - 화면: <http://localhost:5174>
-- API 문서: <http://127.0.0.1:8000/docs>
-- API 상태·저장 방식: <http://127.0.0.1:8000/api/health>
+- API 문서: <http://127.0.0.1:8001/docs>
+- API 상태·저장 방식: <http://127.0.0.1:8001/api/health>
 
 ## 지도에서 부지 선택·예측·규제 확인
 
@@ -79,10 +79,10 @@ npm.cmd --prefix frontend run dev -- --force
 
 VS Code에서 이 저장소의 **`solar` 폴더를 열고 `F5`**를 누르면 **백엔드: FastAPI (F5)** 구성이 실행된다. Python과 Python Debugger 확장을 설치해야 하며, 저장소의 추천 확장 목록에도 등록했다. 가상환경과 패키지는 위의 빠른 실행 명령으로 처음 한 번 준비한다.
 
-- API 주소: <http://127.0.0.1:8000>, API 문서: <http://127.0.0.1:8000/docs>
+- API 주소: <http://127.0.0.1:8001>, API 문서: <http://127.0.0.1:8001/docs>
 - Python 파일 저장 시 자동 재시작하며 중단점 디버깅을 지원한다. 종료는 **`Shift+F5`**다.
 - Firebase 등 별도 설정이 필요하면 저장소 루트의 `.env`에 작성한다. F5 실행 시 이 파일을 읽으며, 파일이 없으면 기본 SQLite 설정을 사용한다. 로컬 Firestore 에뮬레이터 주소는 `127.0.0.1:8080`이다.
-- 프론트엔드는 별도 터미널에서 `npm.cmd --prefix frontend run dev`로 실행한다. 기존 백엔드가 8000번 포트에서 실행 중이면 먼저 해당 터미널에서 종료한다.
+- 프론트엔드는 별도 터미널에서 `npm.cmd --prefix frontend run dev`로 실행한다. 기존 백엔드가 8001번 포트에서 실행 중이면 먼저 해당 터미널에서 종료한다.
 
 설정은 [.vscode/launch.json](.vscode/launch.json)에 있다. `backend/.venv`를 사용하며 macOS/Linux용 실행 경로도 포함했다. VS Code 디버깅 설정 형식은 [공식 Python 디버깅 문서](https://code.visualstudio.com/docs/python/debugging)를 따른다.
 
@@ -95,7 +95,7 @@ Copy-Item .env.example .env
 docker compose up --build
 ```
 
-기본값은 SQLite이며 화면·API 주소는 위와 같다. DB는 `solar-data` 볼륨에 보존한다. 정상 종료는 `docker compose down`이다. 이 작업 환경에는 Docker 실행 파일이 없어 **컨테이너 빌드·실행은 검증하지 못했다**. 제공한 소스의 네이티브 실행·테스트 기록은 [검증 기록](docs/verification.md)을 참고한다.
+기본값은 SQLite이며 화면 주소는 위와 같고 API 주소는 <http://127.0.0.1:8000>이다. DB는 `solar-data` 볼륨에 보존한다. 정상 종료는 `docker compose down`이다. 이 작업 환경에는 Docker 실행 파일이 없어 **컨테이너 빌드·실행은 검증하지 못했다**. 제공한 소스의 네이티브 실행·테스트 기록은 [검증 기록](docs/verification.md)을 참고한다.
 
 Firestore 에뮬레이터로 실행하려면 `.env`의 다음 두 항목을 수정한 뒤 실행한다.
 
@@ -127,7 +127,7 @@ $env:STORAGE_BACKEND = "firestore"
 $env:FIREBASE_PROJECT_ID = "demo-solar-local"
 $env:FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080"
 cd backend
-.venv/Scripts/python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+.venv/Scripts/python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8001
 ```
 
 자신의 실제 Firestore를 연결할 경우 Firebase 프로젝트에 Firestore 데이터베이스를 준비하고, 서버 계정 JSON을 저장소 밖에 보관한다. 별도의 로컬 백엔드 터미널에서 다음처럼 설정한다.
@@ -151,7 +151,7 @@ Remove-Item Env:FIRESTORE_EMULATOR_HOST -ErrorAction SilentlyContinue
 | `GOOGLE_APPLICATION_CREDENTIALS` | 실제 Firestore용 서버 계정 JSON 절대경로 |
 | `FIRESTORE_COLLECTION_PREFIX` | `solar_`; 컬렉션 이름 접두사 |
 | `CORS_ORIGINS` | `http://localhost:5174,http://127.0.0.1:5174` |
-| `API_PROXY_TARGET` | Vite API 프록시; 로컬 기본 `http://127.0.0.1:8000`, Compose는 `http://backend:8000` |
+| `API_PROXY_TARGET` | Vite API 프록시; 로컬 기본 `http://127.0.0.1:8001`, Compose는 `http://backend:8000` |
 
 ## 사용 흐름
 
