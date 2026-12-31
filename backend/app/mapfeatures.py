@@ -101,8 +101,9 @@ def _load(bounds):
 def viewport(west, south, east, north):
     osm._validate_bbox(west, south, east, north, .08, .06)
     rows = [row for row in _load((west, south, east, north)) if osm._intersects(row, west, south, east, north)]
-    return copy.deepcopy({"results": rows, "total": len(rows), "attribution": ATTRIBUTION,
-                          "warning": None if rows else "이 지도 범위에 등록된 경계 자료가 없습니다."})
+    # 도심은 한 화면에 경계가 3천 개를 넘는다. 좌표까지 깊은 복사하면 응답이 1초 가까이 늦어져 겉만 복사한다.
+    return {"results": [dict(row) for row in rows], "total": len(rows), "attribution": ATTRIBUTION,
+            "warning": None if rows else "이 지도 범위에 등록된 경계 자료가 없습니다."}
 
 
 def identify(latitude, longitude):
